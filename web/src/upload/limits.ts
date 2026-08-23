@@ -43,7 +43,11 @@ export function isChunkedEnabled(limits: UploadLimits): boolean {
  */
 export function routeUpload(size: number, limits: UploadLimits): UploadRoute {
   if (isChunkedEnabled(limits)) {
-    if (size > limits.chunkedMax) return 'too-large';
+    // The hard ceiling is whichever path reaches furthest. Normally chunkedMax
+    // is the larger, but a config with a bigger single cap must not reject a
+    // file the single path would accept.
+    const hardMax = Math.max(limits.chunkedMax, limits.singleMax);
+    if (size > hardMax) return 'too-large';
     // A file over the single-request cap must be chunked even when it fits in
     // one chunk, otherwise the server answers 413.
     if (size > limits.chunkSize) return 'chunked';

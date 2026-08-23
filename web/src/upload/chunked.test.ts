@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ApiError, isRetryableUploadError, UploadStalledError } from '~/api/client';
+import { ApiError, isRetryableUploadError, UploadStalledError, type UploadResult } from '~/api/client';
 import {
   createChunkedUploader,
   createUploadRouter,
   UPLOAD_PROCESSING_PROGRESS,
   type ChunkedUploadDeps,
+  type ChunkUploadRequest,
 } from './chunked';
 import type { UploadLimits } from './limits';
 
@@ -31,20 +32,16 @@ function fakeFile(size: number, name = 'clip.mp4'): FakeFile {
   } as unknown as FakeFile;
 }
 
-function makeDeps(overrides: Partial<ChunkedUploadDeps> = {}) {
+function makeDeps(overrides: Partial<ChunkedUploadDeps> = {}): ChunkedUploadDeps {
   return {
-    createSession: vi.fn(async () => ({ sessionId: 'sess-1', chunkSize: 4, totalChunks: 3 })),
+    chunkSize: 4,
     uploadChunk: vi.fn(
-      async (
-        _sessionId: string,
-        _index: number,
-        _chunk: Blob,
-        _onProgress?: (loaded: number) => void
-      ): Promise<void> => undefined
+      async (request: ChunkUploadRequest): Promise<UploadResult | undefined> =>
+        request.isFinal ? { id: 'asset-1', status: 'created' } : undefined
     ),
-    complete: vi.fn(async () => ({ id: 'asset-1', status: 'created' })),
     abort: vi.fn(async () => undefined),
     isRetryable: isRetryableUploadError,
+    newUploadId: () => 'up-fixed-000001',
     retryDelaysMs: [1, 2],
     sleep: vi.fn(async (_ms: number) => undefined),
     ...overrides,
@@ -52,12 +49,13 @@ function makeDeps(overrides: Partial<ChunkedUploadDeps> = {}) {
 }
 
 describe('createChunkedUploader', () => {
-  it('slices the file, sends every chunk in order and completes', async () => {
-    const sentIndexes: number[] = [];
+  it('slices the file, sends every chunk in order and returns the final result', async () => {
+    const requests: ChunkUploadRequest[] = [];
     const deps = makeDeps({
-      uploadChunk: async (_sessionId, index) => {
-        sentIndexes.push(index);
-      },
+      uploadChunk: vi.fn(async (request: ChunkUploadRequest) => {
+        requests.push(request);
+        return request.isFinal ? { id: 'asset-1', status: 'created' } : undefined;
+      }),
     });
     const upload = createChunkedUploader(deps);
     const file = fakeFile(10);
@@ -69,35 +67,41 @@ describe('createChunkedUploader', () => {
     });
 
     expect(outcome).toEqual({ id: 'asset-1', status: 'created' });
-    expect(deps.createSession).toHaveBeenCalledWith({
-      name: 'clip.mp4',
-      size: 10,
-      contentType: 'video/mp4',
-      fileCreatedAt: '2026-08-22T10:00:00.000Z',
-      fileModifiedAt: '2026-08-22T10:00:00.000Z',
-      checksum: 'a'.repeat(40),
-    });
     expect(file.slices).toEqual([
       { start: 0, end: 4 },
       { start: 4, end: 8 },
       { start: 8, end: 10 },
     ]);
-    expect(sentIndexes).toEqual([0, 1, 2]);
-    expect(deps.complete).toHaveBeenCalledWith('sess-1');
+    // Every chunk carries the same upload id and its Content-Range bounds.
+    expect(requests.map((r) => [r.start, r.end, r.total])).toEqual([
+      [0, 3, 10],
+      [4, 7, 10],
+      [8, 9, 10],
+    ]);
+    expect(requests.every((r) => r.uploadId === 'up-fixed-000001')).toBe(true);
+    // Only the first chunk declares the file.
+    expect(requests[0].meta).toEqual({
+      name: 'clip.mp4',
+      contentType: 'video/mp4',
+      fileCreatedAt: '2026-08-22T10:00:00.000Z',
+      fileModifiedAt: '2026-08-22T10:00:00.000Z',
+      checksum: 'a'.repeat(40),
+    });
+    expect(requests[1].meta).toBeUndefined();
+    expect(requests[2].meta).toBeUndefined();
+    expect(requests[2].isFinal).toBe(true);
     expect(deps.abort).not.toHaveBeenCalled();
-    expect(progress.at(-1)).toBe(UPLOAD_PROCESSING_PROGRESS);
+    // No upload-progress events from the fake, so chunk progress stays capped.
+    expect(Math.max(...progress)).toBeLessThanOrEqual(99);
   });
 
-  it('reports completed plus in-flight bytes, capped below 100', async () => {
+  it('reports completed plus in-flight bytes, capped below 100, then processing', async () => {
     const deps = makeDeps({
-      createSession: vi.fn(async () => ({
-        sessionId: 'sess-1',
-        chunkSize: 50 * MB,
-        totalChunks: 2,
-      })),
-      uploadChunk: vi.fn(async (_id, _index, _chunk, onProgress) => {
-        onProgress?.(25 * MB);
-        onProgress?.(50 * MB);
+      chunkSize: 50 * MB,
+      uploadChunk: vi.fn(async (request: ChunkUploadRequest) => {
+        request.onProgress?.(25 * MB);
+        request.onProgress?.(50 * MB);
+        return request.isFinal ? { id: 'asset-1', status: 'created' } : undefined;
       }),
     });
     const upload = createChunkedUploader(deps);
@@ -105,16 +109,17 @@ describe('createChunkedUploader', () => {
 
     await upload(fakeFile(100 * MB), { onProgress: (percent) => progress.push(percent) });
 
-    // 0 → 25 → 50 (chunk 0 done) → 75 → 100-capped-to-99 → 99 → processing
-    expect(progress).toEqual([0, 25, 50, 50, 75, 99, 99, UPLOAD_PROCESSING_PROGRESS]);
+    // 0 → 25 → 50 (chunk 0 in flight) → 50 (chunk 0 committed) → 75 → processing
+    expect(progress).toEqual([0, 25, 50, 50, 75, UPLOAD_PROCESSING_PROGRESS]);
     expect(Math.max(...progress.slice(0, -1))).toBeLessThanOrEqual(99);
   });
 
   it('retries a chunk on a retryable failure without restarting the file', async () => {
     let attempts = 0;
     const deps = makeDeps({
-      uploadChunk: vi.fn(async (_id, index) => {
-        if (index === 1 && attempts++ === 0) throw new UploadStalledError('no progress');
+      uploadChunk: vi.fn(async (request: ChunkUploadRequest) => {
+        if (request.start === 4 && attempts++ === 0) throw new UploadStalledError('no progress');
+        return request.isFinal ? { id: 'asset-1', status: 'created' } : undefined;
       }),
     });
     const upload = createChunkedUploader(deps);
@@ -124,10 +129,9 @@ describe('createChunkedUploader', () => {
     expect(deps.uploadChunk).toHaveBeenCalledTimes(4); // 0, 1 (failed), 1, 2
     expect(deps.sleep).toHaveBeenCalledWith(1);
     expect(deps.abort).not.toHaveBeenCalled();
-    expect(deps.complete).toHaveBeenCalledOnce();
   });
 
-  it('gives up after the retry budget, aborts the session and rethrows', async () => {
+  it('gives up after the retry budget, aborts the upload and rethrows', async () => {
     const deps = makeDeps({
       uploadChunk: vi.fn(async () => {
         throw new ApiError(500, 'upstream boom');
@@ -138,8 +142,7 @@ describe('createChunkedUploader', () => {
     await expect(upload(fakeFile(10), { onProgress: () => {} })).rejects.toThrow(ApiError);
     // One initial attempt plus one per configured delay.
     expect(deps.uploadChunk).toHaveBeenCalledTimes(3);
-    expect(deps.abort).toHaveBeenCalledWith('sess-1');
-    expect(deps.complete).not.toHaveBeenCalled();
+    expect(deps.abort).toHaveBeenCalledWith('up-fixed-000001');
   });
 
   it('does not retry a permanent status and lets the queue classify it', async () => {
@@ -155,13 +158,14 @@ describe('createChunkedUploader', () => {
     });
     expect(deps.uploadChunk).toHaveBeenCalledOnce();
     expect(deps.sleep).not.toHaveBeenCalled();
-    expect(deps.abort).toHaveBeenCalledWith('sess-1');
+    expect(deps.abort).toHaveBeenCalledWith('up-fixed-000001');
   });
 
-  it('aborts the session when completion fails', async () => {
+  it('aborts the upload when the final chunk (the forward) fails', async () => {
     const deps = makeDeps({
-      complete: vi.fn(async () => {
-        throw new ApiError(422, 'checksum mismatch');
+      uploadChunk: vi.fn(async (request: ChunkUploadRequest) => {
+        if (request.isFinal) throw new ApiError(422, 'checksum mismatch');
+        return undefined;
       }),
     });
     const upload = createChunkedUploader(deps);
@@ -169,13 +173,13 @@ describe('createChunkedUploader', () => {
     await expect(upload(fakeFile(10), { onProgress: () => {} })).rejects.toMatchObject({
       status: 422,
     });
-    expect(deps.abort).toHaveBeenCalledWith('sess-1');
+    expect(deps.abort).toHaveBeenCalledWith('up-fixed-000001');
   });
 
-  it('never aborts a session it failed to create', async () => {
+  it('aborts on a first-chunk failure too (best-effort cleanup on every outcome)', async () => {
     const deps = makeDeps({
-      createSession: vi.fn(async () => {
-        throw new ApiError(429, 'too many sessions');
+      uploadChunk: vi.fn(async () => {
+        throw new ApiError(429, 'too many uploads');
       }),
     });
     const upload = createChunkedUploader(deps);
@@ -183,8 +187,7 @@ describe('createChunkedUploader', () => {
     await expect(upload(fakeFile(10), { onProgress: () => {} })).rejects.toMatchObject({
       status: 429,
     });
-    expect(deps.abort).not.toHaveBeenCalled();
-    expect(deps.uploadChunk).not.toHaveBeenCalled();
+    expect(deps.abort).toHaveBeenCalledWith('up-fixed-000001');
   });
 });
 

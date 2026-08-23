@@ -88,19 +88,29 @@ export function isRetryableUploadError(error: unknown): boolean {
   return false;
 }
 
-export interface UploadSession {
-  sessionId: string;
-  chunkSize: number;
-  totalChunks: number;
-}
-
-export interface UploadSessionRequest {
+// First chunk of a chunked upload declares the file. Later chunks omit it.
+export interface ChunkedUploadMeta {
   name: string;
-  size: number;
   contentType: string;
   fileCreatedAt: string;
   fileModifiedAt: string;
   checksum?: string;
+}
+
+export interface UploadChunkParams {
+  uploadId: string;
+  /** First byte offset of this chunk. */
+  start: number;
+  /** Last byte offset of this chunk (inclusive), for the Content-Range. */
+  end: number;
+  /** Full file size. */
+  total: number;
+  chunk: Blob;
+  /** Present only on the chunk at offset 0. */
+  meta?: ChunkedUploadMeta;
+  /** True for the chunk that completes the file; it carries the long forward. */
+  isFinal: boolean;
+  onProgress?: (loaded: number) => void;
 }
 
 interface XhrSendOptions {
@@ -112,6 +122,12 @@ interface XhrSendOptions {
   /** Abort when no upload progress arrives for this long. 0 disables it. */
   stallMs: number;
   timeoutMs: number;
+  /**
+   * Stop the stall watchdog once the request body finishes uploading. The
+   * final chunk then streams to Immich with no progress events, so only the
+   * absolute timeout guards that phase. Off for every other request.
+   */
+  disableStallAfterUpload?: boolean;
 }
 
 interface XhrResult {
@@ -130,6 +146,7 @@ function sendWithWatchdog(options: XhrSendOptions): Promise<XhrResult> {
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
     let stalled = false;
     let settled = false;
+    let uploadDone = false;
 
     // Every terminal path funnels through here so the watchdog timer can
     // never leak and double events (abort fires after error, etc.) can never
@@ -142,7 +159,7 @@ function sendWithWatchdog(options: XhrSendOptions): Promise<XhrResult> {
     };
 
     const armWatchdog = () => {
-      if (options.stallMs <= 0) return;
+      if (options.stallMs <= 0 || uploadDone) return;
       if (stallTimer !== undefined) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
         stalled = true;
@@ -153,6 +170,17 @@ function sendWithWatchdog(options: XhrSendOptions): Promise<XhrResult> {
     xhr.upload?.addEventListener('progress', (e) => {
       armWatchdog();
       if (e.lengthComputable) options.onProgress?.(e.loaded, e.total);
+    });
+
+    // Once the body is fully uploaded there is no more progress to watch. The
+    // final chunk then streams to Immich; disarm the stall watchdog so that
+    // long forward is governed only by the absolute timeout.
+    xhr.upload?.addEventListener('load', () => {
+      uploadDone = true;
+      if (options.disableStallAfterUpload && stallTimer !== undefined) {
+        clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
     });
 
     // error/timeout/abort can fire on the request, the upload stream, or
@@ -405,54 +433,50 @@ class ApiClient {
 
   // ---- chunked upload (files above the CDN body cap) ----
 
-  // Declare the file; the answer says how to slice it.
-  async createUploadSession(meta: UploadSessionRequest): Promise<UploadSession> {
-    return this.request<UploadSession>('/upload/sessions', {
-      method: 'POST',
-      body: JSON.stringify(meta),
-    });
-  }
+  // One chunk of a chunked upload. Every chunk goes to the same endpoint,
+  // tagged with X-Upload-Id and a Content-Range; the chunk at offset 0 also
+  // carries the file metadata headers. The proxy answers 204 for a chunk that
+  // does not yet complete the file, and Immich's upload response (the parsed
+  // UploadResult) for the chunk that does. Re-sending a chunk overwrites it
+  // server-side, so a retry after an ambiguous failure is safe.
+  async uploadChunk(params: UploadChunkParams): Promise<UploadResult | undefined> {
+    const headers: Record<string, string> = {
+      'X-Upload-Id': params.uploadId,
+      'Content-Range': `bytes ${params.start}-${params.end}/${params.total}`,
+    };
+    if (params.meta) {
+      headers['X-Upload-Filename'] = params.meta.name;
+      headers['X-Upload-Content-Type'] = params.meta.contentType;
+      headers['X-Upload-Created-At'] = params.meta.fileCreatedAt;
+      headers['X-Upload-Modified-At'] = params.meta.fileModifiedAt;
+      if (params.meta.checksum) headers['X-Upload-Checksum'] = params.meta.checksum;
+    }
 
-  // One chunk, guarded exactly like a single-shot upload. Re-sending an index
-  // overwrites it server-side, so a retry after an ambiguous failure is safe.
-  async uploadChunk(
-    sessionId: string,
-    index: number,
-    chunk: Blob,
-    onProgress?: (loaded: number) => void
-  ): Promise<void> {
     const result = await sendWithWatchdog({
-      method: 'PUT',
-      url: `${this.baseUrl}/upload/sessions/${encodeURIComponent(sessionId)}/chunks/${index}`,
-      body: chunk,
-      headers: { 'Content-Type': 'application/octet-stream' },
-      onProgress: onProgress ? (loaded) => onProgress(loaded) : undefined,
+      method: 'POST',
+      url: `${this.baseUrl}/upload`,
+      body: params.chunk,
+      headers,
+      onProgress: params.onProgress ? (loaded) => params.onProgress!(loaded) : undefined,
       stallMs: uploadStallMs(),
-      timeoutMs: uploadTimeoutMs(),
+      // The final chunk carries the forward to Immich, which can run for
+      // minutes with no progress, so it uses the generous absolute cap.
+      timeoutMs: params.isFinal ? uploadCompleteTimeoutMs() : uploadTimeoutMs(),
+      disableStallAfterUpload: params.isFinal,
     });
+
+    if (result.status === 204) return undefined;
     if (result.status < 200 || result.status >= 300) {
       throw new ApiError(result.status, result.responseText);
     }
-  }
-
-  // Ask the proxy to reassemble the chunks and forward them to Immich. This
-  // request carries no body, so there is no progress to watch: only the
-  // absolute timeout applies.
-  async completeUpload(sessionId: string): Promise<UploadResult> {
-    const result = await sendWithWatchdog({
-      method: 'POST',
-      url: `${this.baseUrl}/upload/sessions/${encodeURIComponent(sessionId)}/complete`,
-      stallMs: 0,
-      timeoutMs: uploadCompleteTimeoutMs(),
-    });
     return parseUploadResult(result);
   }
 
-  // Best-effort cleanup after a terminal failure: the proxy reclaims the
-  // spool on its own once the session goes idle, so a lost DELETE is fine.
-  async abortUploadSession(sessionId: string): Promise<void> {
+  // Best-effort abort after a terminal failure: the proxy also reclaims an idle
+  // spool on its own, so a lost DELETE is fine.
+  async abortUpload(uploadId: string): Promise<void> {
     try {
-      await fetch(`${this.baseUrl}/upload/sessions/${encodeURIComponent(sessionId)}`, {
+      await fetch(`${this.baseUrl}/upload/${encodeURIComponent(uploadId)}`, {
         method: 'DELETE',
         credentials: 'include',
       });

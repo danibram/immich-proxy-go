@@ -63,15 +63,14 @@ export default function UploadModal(props: Props) {
   const estimator = new ThroughputEstimator();
 
   // Read once: the proxy injects these limits into the page it served.
+  const uploadLimits = readUploadLimits();
   const uploadFile = createUploadRouter({
-    limits: readUploadLimits(),
+    limits: uploadLimits,
     single: (file, opts) => api.uploadAsset(file, opts.onProgress, opts.checksum),
     chunked: createChunkedUploader({
-      createSession: (meta) => api.createUploadSession(meta),
-      uploadChunk: (sessionId, index, chunk, onProgress) =>
-        api.uploadChunk(sessionId, index, chunk, onProgress),
-      complete: (sessionId) => api.completeUpload(sessionId),
-      abort: (sessionId) => api.abortUploadSession(sessionId),
+      chunkSize: uploadLimits.chunkSize,
+      uploadChunk: (request) => api.uploadChunk(request),
+      abort: (uploadId) => api.abortUpload(uploadId),
       isRetryable: isRetryableUploadError,
     }),
   });
