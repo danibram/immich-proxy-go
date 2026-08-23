@@ -516,6 +516,41 @@ func (s *Store) Destroy(shareKey, uploadID string) {
 	s.releaseBudget(total)
 }
 
+// DiscardIfEmpty removes a session that holds no committed chunk and has no
+// write in flight, so a first chunk that fails after the session was created
+// frees its slot at once instead of squatting it until the TTL sweep. A session
+// another request still writes (inflight set), one that already committed a
+// chunk, or a sealed one is left untouched. Safe to call on any WriteChunk
+// failure: it is a no-op unless the session is genuinely empty.
+func (s *Store) DiscardIfEmpty(shareKey, uploadID string) {
+	s.mu.Lock()
+	key := mapKey(shareKey, uploadID)
+	session, ok := s.sessions[key]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	// No goroutine acquires session.mu then s.mu, so taking session.mu while
+	// holding s.mu here cannot deadlock, and holding s.mu across the check keeps
+	// a concurrent WriteChunk from adding an inflight entry between the check and
+	// the delete.
+	session.mu.Lock()
+	empty := !session.sealed && len(session.received) == 0 && len(session.inflight) == 0
+	session.mu.Unlock()
+	if !empty {
+		s.mu.Unlock()
+		return
+	}
+	delete(s.sessions, key)
+	s.decPerShareLocked(shareKey)
+	s.mu.Unlock()
+
+	if err := removeAllRetry(session.Dir); err != nil {
+		s.logger.Warn("failed to remove empty spool dir",
+			zap.String("dir", session.Dir), zap.Error(err))
+	}
+}
+
 func (s *Store) decPerShareLocked(shareKey string) {
 	if s.perShare[shareKey] <= 1 {
 		delete(s.perShare, shareKey)

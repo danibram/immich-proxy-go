@@ -316,6 +316,29 @@ func TestChunkedUploadRejectsWrongChunkSize(t *testing.T) {
 	}
 }
 
+func TestChunkedUploadBadFirstChunkCreatesNoSession(t *testing.T) {
+	mock := &chunkedMockImmich{allowUpload: true}
+	server := mock.server(t)
+	defer server.Close()
+
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
+	router, _ := setupChunkedHandler(t, server, store)
+
+	// A first chunk whose body length does not match its declared range is
+	// rejected before a session is reserved. Repeating it must not accumulate
+	// slots: otherwise a few one-byte requests would fill the per-share cap and
+	// lock the share out of uploads until the TTL sweep.
+	for i := 0; i < 8; i++ {
+		rec := sendChunk(t, router, "valid-key", fmt.Sprintf("up-zombie%05d", i), 0, []byte("x"), 10, defaultMeta("a.mp4", ""))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("attempt %d: expected 400, got %d: %s", i, rec.Code, rec.Body.String())
+		}
+		if store.Count() != 0 {
+			t.Fatalf("attempt %d: a rejected first chunk must leave no session, %d live", i, store.Count())
+		}
+	}
+}
+
 func TestChunkedUploadRejectsCrlfContentType(t *testing.T) {
 	mock := &chunkedMockImmich{allowUpload: true}
 	server := mock.server(t)

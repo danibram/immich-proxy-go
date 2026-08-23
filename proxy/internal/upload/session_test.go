@@ -105,6 +105,50 @@ func TestStoreCapReservation(t *testing.T) {
 	}
 }
 
+func TestStoreDiscardIfEmptyFreesSlot(t *testing.T) {
+	store := newTestStore(t, 4, 1<<20, 5, 2, time.Hour)
+	session, err := store.Ensure("share-a", "up-discard0001", meta(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Count() != 1 {
+		t.Fatalf("expected 1 live session, got %d", store.Count())
+	}
+	// A session that never committed a chunk is discarded, its slot and dir freed.
+	store.DiscardIfEmpty("share-a", "up-discard0001")
+	if store.Count() != 0 {
+		t.Fatalf("expected the empty session gone, got %d", store.Count())
+	}
+	if _, err := os.Stat(session.Dir); !os.IsNotExist(err) {
+		t.Fatalf("expected the spool dir removed, stat err = %v", err)
+	}
+	// The per-share slot is free again: two fresh sessions fit under the cap of 2.
+	if _, err := store.Ensure("share-a", "up-discard0002", meta(10)); err != nil {
+		t.Fatalf("slot should be free: %v", err)
+	}
+	if _, err := store.Ensure("share-a", "up-discard0003", meta(10)); err != nil {
+		t.Fatalf("slot should be free: %v", err)
+	}
+}
+
+func TestStoreDiscardIfEmptyKeepsSessionWithCommittedChunk(t *testing.T) {
+	store := newTestStore(t, 4, 1<<20, 5, 5, time.Hour)
+	session, err := store.Ensure("s", "up-discard0004", meta(10))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteChunk(session, 0, bytes.NewReader([]byte("0123"))); err != nil {
+		t.Fatal(err)
+	}
+	store.DiscardIfEmpty("s", "up-discard0004")
+	if store.Count() != 1 {
+		t.Fatalf("a session with a committed chunk must survive, got %d", store.Count())
+	}
+	if _, err := os.Stat(session.chunkPath(0)); err != nil {
+		t.Fatalf("committed chunk must remain: %v", err)
+	}
+}
+
 func TestStorePerShareCap(t *testing.T) {
 	store := newTestStore(t, 4, 1<<20, 5, 2, time.Hour)
 	if _, err := store.Ensure("share-a", "up-pershare01", meta(10)); err != nil {

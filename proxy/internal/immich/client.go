@@ -28,6 +28,13 @@ type Client struct {
 	// waiting for response headers), and the handlers' streaming copy aborts
 	// on idle (no bytes for a while) rather than on wall clock.
 	mediaClient *http.Client
+	// uploadClient forwards a reassembled chunked upload to Immich. Like
+	// mediaClient it has no total timeout, but its response-header phase begins
+	// only after the whole body (up to the configured max, gigabytes) is
+	// written, and then waits for Immich to finalize the asset. A 30s
+	// response-header budget (right for a thumbnail) is too tight there, so this
+	// client waits longer while a dead upstream still surfaces.
+	uploadClient *http.Client
 
 	// Cache of Immich v3 shared-link auth tokens for password-protected
 	// shares, keyed by keyType|key|password. See share_token.go.
@@ -55,7 +62,13 @@ func NewClient(baseURL string) *Client {
 			// minutes (see the field comment). Per-phase limits live in the
 			// transport below.
 			Timeout:   0,
-			Transport: newMediaTransport(),
+			Transport: newMediaTransport(30 * time.Second),
+		},
+		uploadClient: &http.Client{
+			// No total timeout; a 5 minute response-header budget covers Immich
+			// finalizing a multi-gigabyte asset after the body is written.
+			Timeout:   0,
+			Transport: newMediaTransport(5 * time.Minute),
 		},
 		shareTokens: make(map[string]shareTokenEntry),
 	}
@@ -66,7 +79,7 @@ func NewClient(baseURL string) *Client {
 // is raised well above Go's default of 2 because a gallery viewport easily
 // fires dozens of concurrent thumbnail requests at the single Immich host, and
 // with 2 idle slots the rest would re-dial (and re-TLS) every burst.
-func newMediaTransport() *http.Transport {
+func newMediaTransport(responseHeaderTimeout time.Duration) *http.Transport {
 	return &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
 		DialContext: (&net.Dialer{
@@ -74,7 +87,7 @@ func newMediaTransport() *http.Transport {
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+		ResponseHeaderTimeout: responseHeaderTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 		MaxIdleConns:          32,
 		MaxIdleConnsPerHost:   16,
@@ -469,7 +482,7 @@ func (c *Client) UploadAssetStreaming(key string, password string, contentType s
 		headers.Set("x-immich-checksum", checksum)
 	}
 
-	return c.proxyShareMediaRequest("POST", path, key, password, keyType, nil, headers, body)
+	return c.proxyShareRequestWith(c.uploadClient, "POST", path, key, password, keyType, nil, headers, body)
 }
 
 // AddAssetToAlbum adds an asset to an album using the shared link key (uses key by default)

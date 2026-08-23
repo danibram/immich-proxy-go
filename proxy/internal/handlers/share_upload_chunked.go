@@ -227,6 +227,25 @@ func (h *ShareHandler) UploadChunk(w http.ResponseWriter, r *http.Request) {
 	}
 	index := int(cr.start / chunkSize)
 
+	// The declared range must match this index's expected length, so a client
+	// cannot misdeclare a boundary. Derive the expected length from the declared
+	// total and the chunk size (equals the session's ChunkLen once created) and
+	// check it BEFORE resolveSession, so a bad range never reserves a session
+	// slot it would otherwise hold until the TTL sweep.
+	totalChunks := int((cr.total + chunkSize - 1) / chunkSize)
+	expectedLen := chunkSize
+	if cr.start+chunkSize > cr.total {
+		expectedLen = cr.total - cr.start
+	}
+	if index >= totalChunks || length != expectedLen {
+		http.Error(w, "Chunk length does not match the declared range", http.StatusBadRequest)
+		return
+	}
+	if r.ContentLength >= 0 && r.ContentLength != length {
+		http.Error(w, "Content-Length does not match the Content-Range", http.StatusBadRequest)
+		return
+	}
+
 	creds, albumID, ok := h.authorizeChunkedUpload(w, r)
 	if !ok {
 		return
@@ -237,17 +256,6 @@ func (h *ShareHandler) UploadChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The declared range must match this index's expected length, so a client
-	// cannot misdeclare a boundary. Fail before reading the body.
-	if index >= session.TotalChunks || length != session.ChunkLen(index) {
-		http.Error(w, "Chunk length does not match the declared range", http.StatusBadRequest)
-		return
-	}
-	if r.ContentLength >= 0 && r.ContentLength != length {
-		http.Error(w, "Content-Length does not match the Content-Range", http.StatusBadRequest)
-		return
-	}
-
 	rc := http.NewResponseController(w)
 	// A chunk (and, on the final chunk, the long forward) outlasts the
 	// server-wide 60s write deadline sized for ordinary API responses.
@@ -255,6 +263,10 @@ func (h *ShareHandler) UploadChunk(w http.ResponseWriter, r *http.Request) {
 
 	body := http.MaxBytesReader(w, r.Body, length+1)
 	if err := store.WriteChunk(session, index, &idleDeadlineReader{r: body, rc: rc, idle: chunkIdleReadTimeout}); err != nil {
+		// A write that never committed a byte (a broken first chunk) leaves the
+		// session holding a slot; drop it now instead of at the TTL sweep. No-op
+		// once any chunk is committed or another request is mid-write.
+		store.DiscardIfEmpty(creds.key, uploadID)
 		h.writeChunkError(w, r, err, uploadID, index, length)
 		return
 	}
