@@ -108,6 +108,13 @@ func (h *ShareHandler) UploadAsset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to upload asset", http.StatusInternalServerError)
 		return
 	}
+	h.relayUploadResponse(w, uploadResp, albumID, creds)
+}
+
+// relayUploadResponse copies Immich's upload verdict back to the client and,
+// on Immich v2 only, adds the new asset to the shared album. Shared by the
+// single-shot and chunked upload paths so both behave identically.
+func (h *ShareHandler) relayUploadResponse(w http.ResponseWriter, uploadResp *http.Response, albumID string, creds shareCredentials) {
 	defer uploadResp.Body.Close()
 
 	// Read the upload response to get the asset ID

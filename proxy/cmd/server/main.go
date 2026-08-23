@@ -93,7 +93,8 @@ func main() {
 
 	// Create handlers
 	shareHandler := handlers.NewShareHandler(client, cfg, logger, cookieSecret)
-	staticHandler := handlers.NewStaticHandler(*webDir, nil, cfg.Analytics.PostHog, cfg.Options.CacheTTL, logger)
+	defer shareHandler.Close()
+	staticHandler := handlers.NewStaticHandler(*webDir, nil, cfg.Analytics.PostHog, cfg.Security, cfg.Options.CacheTTL, logger)
 
 	// Create router
 	r := chi.NewRouter()
@@ -190,6 +191,13 @@ func main() {
 				r.Post("/assets", shareHandler.UploadAsset)
 				// Pre-upload dedupe: which checksums already exist upstream
 				r.Post("/upload-check", shareHandler.UploadCheck)
+				// Chunked uploads: split a large file into bodies small enough
+				// to pass a CDN's request-size cap (Cloudflare free: 100 MB),
+				// spool them, then forward the whole file to Immich.
+				r.Post("/upload/sessions", shareHandler.CreateUploadSession)
+				r.Put("/upload/sessions/{sessionID}/chunks/{index}", shareHandler.PutUploadChunk)
+				r.Post("/upload/sessions/{sessionID}/complete", shareHandler.CompleteUploadSession)
+				r.Delete("/upload/sessions/{sessionID}", shareHandler.AbortUploadSession)
 			})
 
 			// Password validation with strict rate limiting

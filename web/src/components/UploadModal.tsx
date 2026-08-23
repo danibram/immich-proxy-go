@@ -17,6 +17,12 @@ import { t } from '~/i18n';
 import { isUploading, setIsUploading, setSharedLink } from '~/store/share';
 import { FileHasher } from '~/upload/hasher';
 import {
+  createChunkedUploader,
+  createUploadRouter,
+  UPLOAD_PROCESSING_PROGRESS,
+} from '~/upload/chunked';
+import { readUploadLimits } from '~/upload/limits';
+import {
   isFailed,
   isTerminal,
   UploadQueue,
@@ -56,13 +62,27 @@ export default function UploadModal(props: Props) {
   const hasher = new FileHasher();
   const estimator = new ThroughputEstimator();
 
+  // Read once: the proxy injects these limits into the page it served.
+  const uploadFile = createUploadRouter({
+    limits: readUploadLimits(),
+    single: (file, opts) => api.uploadAsset(file, opts.onProgress, opts.checksum),
+    chunked: createChunkedUploader({
+      createSession: (meta) => api.createUploadSession(meta),
+      uploadChunk: (sessionId, index, chunk, onProgress) =>
+        api.uploadChunk(sessionId, index, chunk, onProgress),
+      complete: (sessionId) => api.completeUpload(sessionId),
+      abort: (sessionId) => api.abortUploadSession(sessionId),
+      isRetryable: isRetryableUploadError,
+    }),
+  });
+
   const queue = new UploadQueue({
     hashFile: (file) => hasher.hash(file),
     checkExisting: async (files) => {
       const results = await api.checkUploads(files);
       return new Map(results.map((r) => [r.checksum, { exists: r.exists, assetId: r.assetId }]));
     },
-    uploadFile: (file, opts) => api.uploadAsset(file, opts.onProgress, opts.checksum),
+    uploadFile,
     classifyFailure,
     isRetryable: isRetryableUploadError,
     retryDelaysMs: uploadRetryDelaysMs,
@@ -366,12 +386,30 @@ export default function UploadModal(props: Props) {
             <Show when={item.status === 'queued'}>
               <span class="up-status">{t().upload.waiting}</span>
             </Show>
-            <Show when={item.status === 'uploading' && (item.attempt ?? 1) <= 1}>
+            <Show
+              when={
+                item.status === 'uploading' &&
+                (item.attempt ?? 1) <= 1 &&
+                item.progress < UPLOAD_PROCESSING_PROGRESS
+              }
+            >
               <span class="up-status">{Math.round(item.progress)}%</span>
             </Show>
-            <Show when={item.status === 'uploading' && (item.attempt ?? 1) > 1}>
+            <Show
+              when={
+                item.status === 'uploading' &&
+                (item.attempt ?? 1) > 1 &&
+                item.progress < UPLOAD_PROCESSING_PROGRESS
+              }
+            >
               <span class="up-status is-retry" data-testid="upload-retrying">
                 {t().upload.retrying(item.attempt ?? 1, item.maxAttempts ?? item.attempt ?? 1)}
+              </span>
+            </Show>
+            {/* All chunks landed; the proxy is now streaming the file to Immich. */}
+            <Show when={item.status === 'uploading' && item.progress >= UPLOAD_PROCESSING_PROGRESS}>
+              <span class="up-status" data-testid="upload-processing">
+                {t().upload.processing}
               </span>
             </Show>
             <Show when={item.status === 'duplicate'}>

@@ -2,7 +2,10 @@ package config
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -98,6 +101,96 @@ type SecurityConfig struct {
 	// MaxConcurrentDownloadJobs caps simultaneous ZIP download jobs to
 	// prevent disk-fill DoS. 0 disables the cap.
 	MaxConcurrentDownloadJobs int `mapstructure:"max_concurrent_download_jobs"`
+	// ChunkedUploadEnabled advertises the chunked upload endpoints to the web
+	// client. When false, session creation answers 404 and the client sends
+	// every file in one request.
+	ChunkedUploadEnabled bool `mapstructure:"chunked_upload_enabled"`
+	// UploadChunkSize is the chunk size in MB. Must stay below the smallest
+	// body limit on the path to this proxy — Cloudflare's free plan rejects
+	// request bodies over 100 MB at the edge, so the origin never sees them.
+	UploadChunkSize int64 `mapstructure:"upload_chunk_size"`
+	// MaxChunkedUploadSize is the largest file (MB) a chunked upload may
+	// declare. Bounds spool disk use together with MaxUploadSessions.
+	MaxChunkedUploadSize int64 `mapstructure:"max_chunked_upload_size"`
+	// UploadSpoolDir holds the per-session chunk files. Empty resolves to
+	// <temp dir>/ipp-upload-spool. Wiped on startup.
+	UploadSpoolDir string `mapstructure:"upload_spool_dir"`
+	// MaxUploadSessions caps live chunked sessions across all shares.
+	MaxUploadSessions int `mapstructure:"max_upload_sessions"`
+	// UploadSessionTTL is how long a session may stay idle before the janitor
+	// destroys it and its chunks.
+	UploadSessionTTL time.Duration `mapstructure:"upload_session_ttl"`
+}
+
+// Defaults applied when a value is missing or nonsensical. Exported so the
+// meta-tag injection and the spool store agree on the same numbers.
+const (
+	DefaultUploadChunkSizeMB      int64 = 50
+	DefaultMaxChunkedUploadSizeMB int64 = 2048
+	DefaultMaxUploadSessions            = 20
+	DefaultUploadSessionTTL             = 2 * time.Hour
+	// MaxAllowedChunkSizeMB keeps a configured chunk under the 100 MB CDN
+	// body cap this feature exists to work around.
+	MaxAllowedChunkSizeMB int64 = 95
+	// spoolDirName is appended to the OS temp dir when upload_spool_dir is
+	// empty.
+	spoolDirName = "ipp-upload-spool"
+)
+
+// UploadChunkBytes is the chunk size in bytes, falling back to the default
+// when the configured value is unusable (hand-built configs in tests).
+func (s SecurityConfig) UploadChunkBytes() int64 {
+	size := s.UploadChunkSize
+	if size <= 0 || size > MaxAllowedChunkSizeMB {
+		size = DefaultUploadChunkSizeMB
+	}
+	return size * 1024 * 1024
+}
+
+// MaxChunkedUploadBytes is the largest declared chunked file size in bytes.
+// Never smaller than one chunk, otherwise no chunked upload could start.
+func (s SecurityConfig) MaxChunkedUploadBytes() int64 {
+	size := s.MaxChunkedUploadSize
+	if size <= 0 {
+		size = DefaultMaxChunkedUploadSizeMB
+	}
+	bytes := size * 1024 * 1024
+	if chunk := s.UploadChunkBytes(); bytes < chunk {
+		return chunk
+	}
+	return bytes
+}
+
+// MaxUploadBytes is the single-request upload cap in bytes.
+func (s SecurityConfig) MaxUploadBytes() int64 {
+	if s.MaxUploadSize <= 0 {
+		return 0
+	}
+	return s.MaxUploadSize * 1024 * 1024
+}
+
+// SpoolDir is the resolved chunk spool directory.
+func (s SecurityConfig) SpoolDir() string {
+	if s.UploadSpoolDir != "" {
+		return s.UploadSpoolDir
+	}
+	return filepath.Join(os.TempDir(), spoolDirName)
+}
+
+// UploadSessions is the live-session cap.
+func (s SecurityConfig) UploadSessions() int {
+	if s.MaxUploadSessions <= 0 {
+		return DefaultMaxUploadSessions
+	}
+	return s.MaxUploadSessions
+}
+
+// SessionTTL is the idle lifetime of a chunked upload session.
+func (s SecurityConfig) SessionTTL() time.Duration {
+	if s.UploadSessionTTL <= 0 {
+		return DefaultUploadSessionTTL
+	}
+	return s.UploadSessionTTL
 }
 
 type AnalyticsConfig struct {
@@ -139,6 +232,12 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("security.trust_proxy_headers", false)  // Safe default: don't trust spoofable headers
 	v.SetDefault("security.force_secure_cookies", false) // Opt-in for behind-TLS-proxy deployments
 	v.SetDefault("security.max_concurrent_download_jobs", 5)
+	v.SetDefault("security.chunked_upload_enabled", true)
+	v.SetDefault("security.upload_chunk_size", DefaultUploadChunkSizeMB)
+	v.SetDefault("security.max_chunked_upload_size", DefaultMaxChunkedUploadSizeMB)
+	v.SetDefault("security.upload_spool_dir", "")
+	v.SetDefault("security.max_upload_sessions", DefaultMaxUploadSessions)
+	v.SetDefault("security.upload_session_ttl", DefaultUploadSessionTTL.String())
 
 	setPostHogViperDefaults(v)
 
@@ -179,6 +278,9 @@ func Load(configPath string) (*Config, error) {
 	if err := validateMediaQualities(cfg.Options); err != nil {
 		return nil, err
 	}
+	if err := validateChunkedUpload(cfg.Security); err != nil {
+		return nil, err
+	}
 
 	// PostHog is config-file only (no IPP_ANALYTICS_POSTHOG_* env overrides).
 	if err := applyAnalyticsFromConfigFile(&cfg, v); err != nil {
@@ -198,6 +300,25 @@ func validateMediaQualities(options OptionsConfig) error {
 	case QualityPreview, QualityFullsize:
 	default:
 		return fmt.Errorf("options.max_zoom_quality must be preview or fullsize")
+	}
+	return nil
+}
+
+func validateChunkedUpload(security SecurityConfig) error {
+	if !security.ChunkedUploadEnabled {
+		return nil
+	}
+	if security.UploadChunkSize <= 0 || security.UploadChunkSize > MaxAllowedChunkSizeMB {
+		return fmt.Errorf("security.upload_chunk_size must be between 1 and %d MB (CDN body caps start at 100 MB)", MaxAllowedChunkSizeMB)
+	}
+	if security.MaxChunkedUploadSize < security.UploadChunkSize {
+		return fmt.Errorf("security.max_chunked_upload_size must be at least security.upload_chunk_size")
+	}
+	if security.MaxUploadSessions <= 0 {
+		return fmt.Errorf("security.max_upload_sessions must be greater than 0")
+	}
+	if security.UploadSessionTTL <= 0 {
+		return fmt.Errorf("security.upload_session_ttl must be greater than 0")
 	}
 	return nil
 }

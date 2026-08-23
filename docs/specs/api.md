@@ -37,6 +37,10 @@ Password-protected shares require authentication via:
 | GET | `/download/jobs/{jobId}/file` | Download completed ZIP |
 | POST | `/assets` | Upload file |
 | POST | `/upload-check` | Pre-upload checksum dedupe check |
+| POST | `/upload/sessions` | Open a chunked upload session |
+| PUT | `/upload/sessions/{sessionId}/chunks/{index}` | Store one chunk |
+| POST | `/upload/sessions/{sessionId}/complete` | Reassemble and forward to Immich |
+| DELETE | `/upload/sessions/{sessionId}` | Abort a session, drop its chunks |
 | GET | `{share}/raw` | Single image / album cover as raw bytes (embeddable, used as OG unfurl image) |
 
 Removed in this version:
@@ -376,6 +380,71 @@ Lets the client skip sending bytes for files already in the album (the web
 client hashes in a Web Worker and calls this once per batch; up to 500 items).
 Fails open: on upstream trouble every file reports `exists: false`.
 Implementation notes: `docs/specs/immich-api.md`.
+
+### Chunked Upload
+
+A CDN caps request bodies (Cloudflare free: 100 MB at the edge), so a large
+video never reaches the origin in one POST. The client splits it, the proxy
+spools the chunks, and completion streams the reassembled file to Immich as
+one ordinary multipart upload — same dedupe, same album association, same
+response shape as `POST /assets`. Requires `allowUpload` on the Immich link
+and `security.chunked_upload_enabled` on the proxy; with either off,
+`/upload/sessions` answers `404` and the client falls back to single-shot.
+
+The web app learns the active limits from meta tags the proxy injects into
+index.html: `ipp-upload-chunk-size`, `ipp-upload-chunked-max` (`0` = chunking
+off) and `ipp-upload-single-max`, all in bytes.
+
+```
+POST /share/{key}/api/upload/sessions
+Content-Type: application/json
+
+{"name": "clip.mp4", "size": 734003200, "contentType": "video/mp4",
+ "fileCreatedAt": "2026-08-22T10:00:00Z", "fileModifiedAt": "2026-08-22T10:00:00Z",
+ "checksum": "<sha1 hex|base64>"}
+```
+
+**Response**: `201 Created` — `{"sessionId": "...", "chunkSize": 52428800, "totalChunks": 15}`
+
+The session is bound to the share key that created it; any request for it
+under a different key answers `404`. `name` is reduced to a bare filename
+(path components dropped), `contentType` must be `image/*` or `video/*`.
+
+```
+PUT /share/{key}/api/upload/sessions/{sessionId}/chunks/{index}
+Content-Type: application/octet-stream
+<raw bytes>
+```
+
+**Response**: `204 No Content`. Every chunk except the last must be exactly
+`chunkSize` bytes; the last carries the remainder. Re-PUTting an index
+overwrites it, so resending after an ambiguous failure is safe.
+
+```
+POST /share/{key}/api/upload/sessions/{sessionId}/complete
+```
+
+Verifies every chunk is present at its declared size, re-checks the SHA-1
+when one was declared, then forwards the file to Immich and relays its status
+and body verbatim (`201 created`, or `200 {"status": "duplicate"}`). The
+session and its chunks are deleted on success and on any 4xx; a 5xx keeps
+them so completion can be retried without resending bytes.
+
+```
+DELETE /share/{key}/api/upload/sessions/{sessionId}
+```
+
+**Response**: `204 No Content`. Best-effort abort, idempotent. Sessions idle
+past `security.upload_session_ttl` are collected anyway.
+
+**Errors**:
+- `403 Forbidden`: Upload not allowed for this share
+- `404 Not Found`: Chunked uploads disabled, unknown session, or a session
+  belonging to another share key
+- `413 Request Entity Too Large`: Declared size over `max_chunked_upload_size`
+- `415 Unsupported Media Type`: Content type is not an image or video
+- `422 Unprocessable Entity`: Reassembled file does not match the declared checksum
+- `429 Too Many Requests`: `max_upload_sessions` reached
 
 ---
 

@@ -40,8 +40,27 @@ security:
   rate_limit: 1000
   # Rate limit: password attempts per minute (protection against brute force)
   password_rate_limit: 5
-  # Maximum upload size in MB
+  # Maximum upload size in MB for a single-request upload
   max_upload_size: 100
+
+  # Chunked uploads: the web client splits a large file into chunks, the proxy
+  # spools them and forwards the whole file to Immich. This is what makes big
+  # videos possible behind a CDN that caps request bodies (Cloudflare's free
+  # plan rejects anything over 100 MB at the edge, before the origin sees it).
+  # Turn it off and the client sends every file in one request.
+  chunked_upload_enabled: true
+  # Chunk size in MB. MUST stay below the smallest body limit on the path to
+  # this proxy; 50 leaves room under Cloudflare's 100 MB cap.
+  upload_chunk_size: 50
+  # Largest file (MB) a chunked upload may declare.
+  max_chunked_upload_size: 2048
+  # Where chunks are spooled. Empty uses <temp dir>/ipp-upload-spool. Wiped on
+  # startup. Worst-case disk use is max_upload_sessions * max_chunked_upload_size.
+  upload_spool_dir: ""
+  # Live chunked sessions allowed across all shares.
+  max_upload_sessions: 20
+  # How long a session may sit idle before the janitor deletes it and its chunks.
+  upload_session_ttl: 2h
 
   # CORS: Allowed origins for cross-origin requests
   # IMPORTANT: In production with a reverse proxy (Caddy, Traefik, nginx),

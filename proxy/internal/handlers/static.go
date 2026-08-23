@@ -20,23 +20,25 @@ const posthogInjectMarker = "</head>"
 
 // StaticHandler serves static files from the web directory
 type StaticHandler struct {
-	webDir         string
-	embedFS        *embed.FS
-	fileServer     http.Handler
-	logger         *zap.Logger
-	posthog        config.PostHogConfig
-	cacheTTL       int
+	webDir     string
+	embedFS    *embed.FS
+	fileServer http.Handler
+	logger     *zap.Logger
+	posthog    config.PostHogConfig
+	security   config.SecurityConfig
+	cacheTTL   int
 }
 
 // NewStaticHandler creates a new static file handler
 // If webDir is provided and exists, it serves from disk
 // Otherwise, it will use the embedded filesystem if provided
-func NewStaticHandler(webDir string, embedFS *embed.FS, posthog config.PostHogConfig, cacheTTL int, logger *zap.Logger) *StaticHandler {
+func NewStaticHandler(webDir string, embedFS *embed.FS, posthog config.PostHogConfig, security config.SecurityConfig, cacheTTL int, logger *zap.Logger) *StaticHandler {
 	h := &StaticHandler{
 		webDir:   webDir,
 		embedFS:  embedFS,
 		logger:   logger,
 		posthog:  posthog,
+		security: security,
 		cacheTTL: cacheTTL,
 	}
 
@@ -163,6 +165,7 @@ func (h *StaticHandler) RenderIndexWithHead(w http.ResponseWriter, r *http.Reque
 	}
 
 	page := injectPostHogConfig(string(content), h.posthog)
+	page = injectUploadLimits(page, h.security)
 	if extraHead != "" {
 		page = injectHead(page, extraHead)
 	}
@@ -203,6 +206,25 @@ func injectPostHogConfig(pageHTML string, cfg config.PostHogConfig) string {
 		return pageHTML[:idx] + snippet + pageHTML[idx:]
 	}
 	return snippet + pageHTML
+}
+
+// injectUploadLimits advertises the upload size rules to the SPA so it can
+// pick the chunked or single-shot path without probing. ipp-upload-chunked-max
+// is 0 when chunked uploads are off, which pins the client to single-shot.
+func injectUploadLimits(pageHTML string, security config.SecurityConfig) string {
+	chunkedMax := int64(0)
+	if security.ChunkedUploadEnabled {
+		chunkedMax = security.MaxChunkedUploadBytes()
+	}
+	snippet := fmt.Sprintf(
+		`<meta name="ipp-upload-chunk-size" content="%d">`+"\n"+
+			`<meta name="ipp-upload-chunked-max" content="%d">`+"\n"+
+			`<meta name="ipp-upload-single-max" content="%d">`+"\n",
+		security.UploadChunkBytes(),
+		chunkedMax,
+		security.MaxUploadBytes(),
+	)
+	return injectHead(pageHTML, snippet)
 }
 
 // serveFile serves a specific file from the web directory

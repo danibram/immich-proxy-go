@@ -81,6 +81,7 @@ export const en = {
     preparing: 'Preparing…',
     checking: 'Checking…',
     waiting: 'Waiting…',
+    processing: 'Processing…',
     duplicate: 'Already in album',
     tooLarge: 'Too large',
     offlinePaused: 'Offline — uploads paused, they will resume automatically',

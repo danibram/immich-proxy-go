@@ -13,6 +13,10 @@ import type { Asset, SharedLink } from './types';
 const DEFAULT_UPLOAD_STALL_MS = 30_000;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 600_000;
 const DEFAULT_UPLOAD_RETRY_DELAYS_MS = [1_000, 4_000];
+// Completing a chunked upload sends no bytes, so there is no progress to
+// watch: the proxy is streaming a spooled file (up to 2 GB) into Immich
+// while the request hangs. Only an absolute cap applies.
+const DEFAULT_UPLOAD_COMPLETE_TIMEOUT_MS = 900_000;
 
 // Test hooks: e2e fault-injection specs shrink these via localStorage so a
 // stalled-upload scenario doesn't cost 30s+ of wall clock per retry. Real
@@ -34,6 +38,10 @@ function uploadStallMs(): number {
 
 function uploadTimeoutMs(): number {
   return tunableMs('ipp:upload-timeout-ms', DEFAULT_UPLOAD_TIMEOUT_MS);
+}
+
+function uploadCompleteTimeoutMs(): number {
+  return tunableMs('ipp:upload-complete-timeout-ms', DEFAULT_UPLOAD_COMPLETE_TIMEOUT_MS);
 }
 
 // Backoff schedule for the upload queue's retry loop (attempts = length + 1).
@@ -78,6 +86,121 @@ export function isRetryableUploadError(error: unknown): boolean {
     return error.status === 0 || error.status === 429 || error.status >= 500;
   }
   return false;
+}
+
+export interface UploadSession {
+  sessionId: string;
+  chunkSize: number;
+  totalChunks: number;
+}
+
+export interface UploadSessionRequest {
+  name: string;
+  size: number;
+  contentType: string;
+  fileCreatedAt: string;
+  fileModifiedAt: string;
+  checksum?: string;
+}
+
+interface XhrSendOptions {
+  method: string;
+  url: string;
+  body?: XMLHttpRequestBodyInit | null;
+  headers?: Record<string, string>;
+  onProgress?: (loaded: number, total: number) => void;
+  /** Abort when no upload progress arrives for this long. 0 disables it. */
+  stallMs: number;
+  timeoutMs: number;
+}
+
+interface XhrResult {
+  status: number;
+  responseText: string;
+}
+
+// One guarded request attempt. Retries belong to the caller (the upload queue
+// owns attempt state); this only makes sure an attempt always reaches a
+// verdict. A stalled TCP connection never fires load or error on its own, so
+// the watchdog aborts when upload progress stops arriving, and the absolute
+// timeout catches a connection that dribbles one byte per watchdog window.
+function sendWithWatchdog(options: XhrSendOptions): Promise<XhrResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
+    let stalled = false;
+    let settled = false;
+
+    // Every terminal path funnels through here so the watchdog timer can
+    // never leak and double events (abort fires after error, etc.) can never
+    // double-settle the promise.
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (stallTimer !== undefined) clearTimeout(stallTimer);
+      fn();
+    };
+
+    const armWatchdog = () => {
+      if (options.stallMs <= 0) return;
+      if (stallTimer !== undefined) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        stalled = true;
+        xhr.abort();
+      }, options.stallMs);
+    };
+
+    xhr.upload?.addEventListener('progress', (e) => {
+      armWatchdog();
+      if (e.lengthComputable) options.onProgress?.(e.loaded, e.total);
+    });
+
+    // error/timeout/abort can fire on the request, the upload stream, or
+    // both; the settle guard makes double delivery harmless, so register the
+    // same handlers on both targets.
+    for (const target of [xhr, xhr.upload]) {
+      if (!target) continue;
+      target.addEventListener('error', () => {
+        settle(() => reject(new ApiError(0, 'Network error')));
+      });
+      target.addEventListener('timeout', () => {
+        settle(() => reject(new UploadStalledError(`request timed out after ${options.timeoutMs}ms`)));
+      });
+      target.addEventListener('abort', () => {
+        settle(() =>
+          reject(
+            stalled
+              ? new UploadStalledError(`no upload progress for ${options.stallMs}ms`)
+              : new ApiError(0, 'Upload aborted')
+          )
+        );
+      });
+    }
+
+    xhr.addEventListener('load', () => {
+      settle(() => resolve({ status: xhr.status, responseText: xhr.responseText }));
+    });
+
+    xhr.open(options.method, options.url);
+    xhr.withCredentials = true;
+    for (const [name, value] of Object.entries(options.headers ?? {})) {
+      xhr.setRequestHeader(name, value);
+    }
+    xhr.timeout = options.timeoutMs;
+    armWatchdog();
+    xhr.send(options.body ?? null);
+  });
+}
+
+function parseUploadResult(result: XhrResult): UploadResult {
+  if (result.status < 200 || result.status >= 300) {
+    throw new ApiError(result.status, result.responseText);
+  }
+  try {
+    return JSON.parse(result.responseText) as UploadResult;
+  } catch {
+    throw new ApiError(result.status, result.responseText);
+  }
 }
 
 export interface DownloadJobStatus {
@@ -263,93 +386,79 @@ class ApiClient {
     formData.append('fileCreatedAt', new Date(file.lastModified).toISOString());
     formData.append('fileModifiedAt', new Date(file.lastModified).toISOString());
 
-    const stallMs = uploadStallMs();
-    const timeoutMs = uploadTimeoutMs();
-
-    return new Promise((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      let stallTimer: ReturnType<typeof setTimeout> | undefined;
-      let stalled = false;
-      let settled = false;
-
-      // Every terminal path funnels through here so the watchdog timer can
-      // never leak and double events (abort fires after error, etc.) can
-      // never double-settle the promise.
-      const settle = (fn: () => void) => {
-        if (settled) return;
-        settled = true;
-        if (stallTimer !== undefined) clearTimeout(stallTimer);
-        fn();
-      };
-
-      // Watchdog: rearm on every progress event; if the connection stalls
-      // (no progress for stallMs) abort the XHR so the queue can retry
-      // instead of waiting forever.
-      const armWatchdog = () => {
-        if (stallTimer !== undefined) clearTimeout(stallTimer);
-        stallTimer = setTimeout(() => {
-          stalled = true;
-          xhr.abort();
-        }, stallMs);
-      };
-
-      xhr.upload.addEventListener('progress', (e) => {
-        armWatchdog();
-        if (e.lengthComputable && onProgress) {
-          onProgress((e.loaded / e.total) * 100);
-        }
-      });
-
-      // error/timeout/abort can fire on the request, the upload stream, or
-      // both; the settle guard makes double delivery harmless, so register
-      // the same handlers on both targets.
-      for (const target of [xhr, xhr.upload]) {
-        target.addEventListener('error', () => {
-          settle(() => reject(new ApiError(0, 'Network error')));
-        });
-        target.addEventListener('timeout', () => {
-          settle(() => reject(new UploadStalledError(`upload timed out after ${timeoutMs}ms`)));
-        });
-        target.addEventListener('abort', () => {
-          settle(() =>
-            reject(
-              stalled
-                ? new UploadStalledError(`no upload progress for ${stallMs}ms`)
-                : new ApiError(0, 'Upload aborted')
-            )
-          );
-        });
-      }
-
-      xhr.addEventListener('load', () => {
-        settle(() => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            try {
-              resolve(JSON.parse(xhr.responseText) as UploadResult);
-            } catch {
-              reject(new ApiError(xhr.status, xhr.responseText));
-            }
-          } else {
-            reject(new ApiError(xhr.status, xhr.responseText));
-          }
-        });
-      });
-
-      xhr.open('POST', `${this.baseUrl}/assets`);
-      xhr.withCredentials = true;
-      if (checksum) {
-        // Immich answers 200 {status:"duplicate"} from this header before
-        // consuming the body when the asset already exists. Note: because
-        // the server may close early, the browser can surface that as a
-        // network error instead of a response — harmless, since the retry
-        // dedupes instantly through this same header.
-        xhr.setRequestHeader('x-immich-checksum', checksum);
-      }
-      // Generous absolute cap — the watchdog above is the real guard.
-      xhr.timeout = timeoutMs;
-      armWatchdog();
-      xhr.send(formData);
+    // Immich answers 200 {status:"duplicate"} from x-immich-checksum before
+    // consuming the body when the asset already exists. Note: because the
+    // server may close early, the browser can surface that as a network error
+    // instead of a response — harmless, since the retry dedupes instantly
+    // through this same header.
+    const result = await sendWithWatchdog({
+      method: 'POST',
+      url: `${this.baseUrl}/assets`,
+      body: formData,
+      headers: checksum ? { 'x-immich-checksum': checksum } : undefined,
+      onProgress: onProgress ? (loaded, total) => onProgress((loaded / total) * 100) : undefined,
+      stallMs: uploadStallMs(),
+      timeoutMs: uploadTimeoutMs(),
     });
+    return parseUploadResult(result);
+  }
+
+  // ---- chunked upload (files above the CDN body cap) ----
+
+  // Declare the file; the answer says how to slice it.
+  async createUploadSession(meta: UploadSessionRequest): Promise<UploadSession> {
+    return this.request<UploadSession>('/upload/sessions', {
+      method: 'POST',
+      body: JSON.stringify(meta),
+    });
+  }
+
+  // One chunk, guarded exactly like a single-shot upload. Re-sending an index
+  // overwrites it server-side, so a retry after an ambiguous failure is safe.
+  async uploadChunk(
+    sessionId: string,
+    index: number,
+    chunk: Blob,
+    onProgress?: (loaded: number) => void
+  ): Promise<void> {
+    const result = await sendWithWatchdog({
+      method: 'PUT',
+      url: `${this.baseUrl}/upload/sessions/${encodeURIComponent(sessionId)}/chunks/${index}`,
+      body: chunk,
+      headers: { 'Content-Type': 'application/octet-stream' },
+      onProgress: onProgress ? (loaded) => onProgress(loaded) : undefined,
+      stallMs: uploadStallMs(),
+      timeoutMs: uploadTimeoutMs(),
+    });
+    if (result.status < 200 || result.status >= 300) {
+      throw new ApiError(result.status, result.responseText);
+    }
+  }
+
+  // Ask the proxy to reassemble the chunks and forward them to Immich. This
+  // request carries no body, so there is no progress to watch: only the
+  // absolute timeout applies.
+  async completeUpload(sessionId: string): Promise<UploadResult> {
+    const result = await sendWithWatchdog({
+      method: 'POST',
+      url: `${this.baseUrl}/upload/sessions/${encodeURIComponent(sessionId)}/complete`,
+      stallMs: 0,
+      timeoutMs: uploadCompleteTimeoutMs(),
+    });
+    return parseUploadResult(result);
+  }
+
+  // Best-effort cleanup after a terminal failure: the proxy reclaims the
+  // spool on its own once the session goes idle, so a lost DELETE is fine.
+  async abortUploadSession(sessionId: string): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}/upload/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+    } catch {
+      // Nothing to do: the session TTL is the backstop.
+    }
   }
 }
 

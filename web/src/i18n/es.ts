@@ -78,6 +78,7 @@ export const es: Messages = {
     preparing: 'Preparando…',
     checking: 'Comprobando…',
     waiting: 'En cola…',
+    processing: 'Procesando…',
     duplicate: 'Ya está en el álbum',
     tooLarge: 'Demasiado grande',
     offlinePaused: 'Sin conexión: las subidas se reanudarán automáticamente',

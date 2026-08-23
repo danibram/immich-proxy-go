@@ -1,3 +1,4 @@
+import { metaContent } from '~/utils/meta';
 import { DEFAULT_POSTHOG_HOST } from './constants';
 
 export interface PostHogConfig {
@@ -5,11 +6,6 @@ export interface PostHogConfig {
   host: string;
   disableSessionRecording: boolean;
   autocapture: boolean;
-}
-
-function metaContent(name: string): string | undefined {
-  const content = document.querySelector(`meta[name="${name}"]`)?.getAttribute('content');
-  return content === null || content === undefined ? undefined : content;
 }
 
 function hasPostHogMetaTags(): boolean {

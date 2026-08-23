@@ -125,7 +125,10 @@ options:
 security:
   rate_limit: 1000             # Requests per minute per IP
   password_rate_limit: 5       # Password attempts per minute
-  max_upload_size: 100         # Max upload size in MB
+  max_upload_size: 100         # Max size in MB for a single-request upload
+  chunked_upload_enabled: true # Split larger files into chunks (see docs/specs/config.md)
+  upload_chunk_size: 50        # MB per chunk; stay under the CDN body cap (Cloudflare free: 100 MB)
+  max_chunked_upload_size: 2048 # MB, largest chunked file
   allowed_origins:             # CORS allowed origins
     - "https://photos.example.com"
   enable_hsts: false           # Enable HSTS header
