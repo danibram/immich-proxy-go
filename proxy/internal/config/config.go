@@ -117,6 +117,10 @@ type SecurityConfig struct {
 	UploadSpoolDir string `mapstructure:"upload_spool_dir"`
 	// MaxUploadSessions caps live chunked sessions across all shares.
 	MaxUploadSessions int `mapstructure:"max_upload_sessions"`
+	// MaxUploadSessionsPerShare caps live chunked sessions for one share key,
+	// so a single share cannot claim the whole instance-wide pool. 0 lets the
+	// store derive a fair fraction of MaxUploadSessions.
+	MaxUploadSessionsPerShare int `mapstructure:"max_upload_sessions_per_share"`
 	// UploadSessionTTL is how long a session may stay idle before the janitor
 	// destroys it and its chunks.
 	UploadSessionTTL time.Duration `mapstructure:"upload_session_ttl"`
@@ -132,6 +136,11 @@ const (
 	// MaxAllowedChunkSizeMB keeps a configured chunk under the 100 MB CDN
 	// body cap this feature exists to work around.
 	MaxAllowedChunkSizeMB int64 = 95
+	// MaxAllowedChunkedUploadSizeMB bounds the largest declarable file. The
+	// spool worst case is max_upload_sessions * this value, so an unbounded
+	// value would let one config fill the disk. 16 GB is generous for photos
+	// and long videos while keeping the ceiling explicit.
+	MaxAllowedChunkedUploadSizeMB int64 = 16384
 	// spoolDirName is appended to the OS temp dir when upload_spool_dir is
 	// empty.
 	spoolDirName = "ipp-upload-spool"
@@ -183,6 +192,15 @@ func (s SecurityConfig) UploadSessions() int {
 		return DefaultMaxUploadSessions
 	}
 	return s.MaxUploadSessions
+}
+
+// UploadSessionsPerShare is the per-share session cap. 0 lets the store derive
+// a fraction of the instance cap.
+func (s SecurityConfig) UploadSessionsPerShare() int {
+	if s.MaxUploadSessionsPerShare < 0 {
+		return 0
+	}
+	return s.MaxUploadSessionsPerShare
 }
 
 // SessionTTL is the idle lifetime of a chunked upload session.
@@ -237,6 +255,7 @@ func Load(configPath string) (*Config, error) {
 	v.SetDefault("security.max_chunked_upload_size", DefaultMaxChunkedUploadSizeMB)
 	v.SetDefault("security.upload_spool_dir", "")
 	v.SetDefault("security.max_upload_sessions", DefaultMaxUploadSessions)
+	v.SetDefault("security.max_upload_sessions_per_share", 0)
 	v.SetDefault("security.upload_session_ttl", DefaultUploadSessionTTL.String())
 
 	setPostHogViperDefaults(v)
@@ -314,11 +333,20 @@ func validateChunkedUpload(security SecurityConfig) error {
 	if security.MaxChunkedUploadSize < security.UploadChunkSize {
 		return fmt.Errorf("security.max_chunked_upload_size must be at least security.upload_chunk_size")
 	}
+	if security.MaxChunkedUploadSize > MaxAllowedChunkedUploadSizeMB {
+		return fmt.Errorf("security.max_chunked_upload_size must be at most %d MB (spool worst case is max_upload_sessions times this value)", MaxAllowedChunkedUploadSizeMB)
+	}
 	if security.MaxUploadSessions <= 0 {
 		return fmt.Errorf("security.max_upload_sessions must be greater than 0")
 	}
+	if security.MaxUploadSessionsPerShare < 0 {
+		return fmt.Errorf("security.max_upload_sessions_per_share must not be negative")
+	}
 	if security.UploadSessionTTL <= 0 {
 		return fmt.Errorf("security.upload_session_ttl must be greater than 0")
+	}
+	if clean := filepath.Clean(security.UploadSpoolDir); security.UploadSpoolDir != "" && (clean == "/" || clean == ".") {
+		return fmt.Errorf("security.upload_spool_dir must not be the filesystem root or the working directory")
 	}
 	return nil
 }

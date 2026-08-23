@@ -94,7 +94,7 @@ func main() {
 	// Create handlers
 	shareHandler := handlers.NewShareHandler(client, cfg, logger, cookieSecret)
 	defer shareHandler.Close()
-	staticHandler := handlers.NewStaticHandler(*webDir, nil, cfg.Analytics.PostHog, cfg.Security, cfg.Options.CacheTTL, logger)
+	staticHandler := handlers.NewStaticHandler(*webDir, nil, cfg.Analytics.PostHog, cfg.Security, shareHandler.ChunkedUploadAvailable(), cfg.Options.CacheTTL, logger)
 
 	// Create router
 	r := chi.NewRouter()
@@ -191,13 +191,14 @@ func main() {
 				r.Post("/assets", shareHandler.UploadAsset)
 				// Pre-upload dedupe: which checksums already exist upstream
 				r.Post("/upload-check", shareHandler.UploadCheck)
-				// Chunked uploads: split a large file into bodies small enough
-				// to pass a CDN's request-size cap (Cloudflare free: 100 MB),
-				// spool them, then forward the whole file to Immich.
-				r.Post("/upload/sessions", shareHandler.CreateUploadSession)
-				r.Put("/upload/sessions/{sessionID}/chunks/{index}", shareHandler.PutUploadChunk)
-				r.Post("/upload/sessions/{sessionID}/complete", shareHandler.CompleteUploadSession)
-				r.Delete("/upload/sessions/{sessionID}", shareHandler.AbortUploadSession)
+				// Chunked uploads: the client POSTs each piece of a large file
+				// to one endpoint tagged with a Content-Range, small enough to
+				// pass a CDN's request-size cap (Cloudflare free: 100 MB). The
+				// proxy spools the pieces and forwards the whole file to Immich
+				// on the piece that completes it. DELETE aborts an in-progress
+				// upload and frees its spool immediately.
+				r.Post("/upload", shareHandler.UploadChunk)
+				r.Delete("/upload/{uploadID}", shareHandler.AbortUpload)
 			})
 
 			// Password validation with strict rate limiting

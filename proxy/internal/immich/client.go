@@ -457,6 +457,21 @@ func (c *Client) UploadAssetWithKeyType(key string, password string, contentType
 	return c.proxyShareRequest("POST", path, key, password, keyType, nil, headers, body)
 }
 
+// UploadAssetStreaming is UploadAssetWithKeyType over the media client, which
+// has no total timeout. A chunked upload's forward reassembles up to a
+// multi-gigabyte file; the 30s API client would kill it mid-write, so the
+// forward must use this path. Per-phase limits still guard a hung upstream.
+func (c *Client) UploadAssetStreaming(key string, password string, contentType string, checksum string, body io.Reader, keyType KeyType) (*http.Response, error) {
+	path := "/api/assets"
+	headers := http.Header{}
+	headers.Set("Content-Type", contentType)
+	if checksum != "" {
+		headers.Set("x-immich-checksum", checksum)
+	}
+
+	return c.proxyShareMediaRequest("POST", path, key, password, keyType, nil, headers, body)
+}
+
 // AddAssetToAlbum adds an asset to an album using the shared link key (uses key by default)
 func (c *Client) AddAssetToAlbum(albumID string, assetID string, key string, password string) error {
 	return c.AddAssetToAlbumWithKeyType(albumID, assetID, key, password, KeyTypeKey)

@@ -36,7 +36,9 @@ func NewShareHandler(client *immich.Client, cfg *config.Config, logger *zap.Logg
 			ChunkSize:   cfg.Security.UploadChunkBytes(),
 			MaxSize:     cfg.Security.MaxChunkedUploadBytes(),
 			MaxSessions: cfg.Security.UploadSessions(),
+			MaxPerShare: cfg.Security.UploadSessionsPerShare(),
 			TTL:         cfg.Security.SessionTTL(),
+			Logger:      logger,
 		})
 		if err != nil {
 			// Falling back to single-shot uploads beats refusing to serve.

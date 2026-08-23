@@ -27,19 +27,24 @@ type StaticHandler struct {
 	posthog    config.PostHogConfig
 	security   config.SecurityConfig
 	cacheTTL   int
+	// chunkedAvailable is the resolved spool state, not the config flag: when
+	// the spool fails to open the SPA must fall back to single-shot instead of
+	// routing large files to a 404.
+	chunkedAvailable bool
 }
 
 // NewStaticHandler creates a new static file handler
 // If webDir is provided and exists, it serves from disk
 // Otherwise, it will use the embedded filesystem if provided
-func NewStaticHandler(webDir string, embedFS *embed.FS, posthog config.PostHogConfig, security config.SecurityConfig, cacheTTL int, logger *zap.Logger) *StaticHandler {
+func NewStaticHandler(webDir string, embedFS *embed.FS, posthog config.PostHogConfig, security config.SecurityConfig, chunkedAvailable bool, cacheTTL int, logger *zap.Logger) *StaticHandler {
 	h := &StaticHandler{
-		webDir:   webDir,
-		embedFS:  embedFS,
-		logger:   logger,
-		posthog:  posthog,
-		security: security,
-		cacheTTL: cacheTTL,
+		webDir:           webDir,
+		embedFS:          embedFS,
+		logger:           logger,
+		posthog:          posthog,
+		security:         security,
+		cacheTTL:         cacheTTL,
+		chunkedAvailable: chunkedAvailable,
 	}
 
 	// Try to serve from disk first
@@ -165,7 +170,7 @@ func (h *StaticHandler) RenderIndexWithHead(w http.ResponseWriter, r *http.Reque
 	}
 
 	page := injectPostHogConfig(string(content), h.posthog)
-	page = injectUploadLimits(page, h.security)
+	page = injectUploadLimits(page, h.security, h.chunkedAvailable)
 	if extraHead != "" {
 		page = injectHead(page, extraHead)
 	}
@@ -210,10 +215,10 @@ func injectPostHogConfig(pageHTML string, cfg config.PostHogConfig) string {
 
 // injectUploadLimits advertises the upload size rules to the SPA so it can
 // pick the chunked or single-shot path without probing. ipp-upload-chunked-max
-// is 0 when chunked uploads are off, which pins the client to single-shot.
-func injectUploadLimits(pageHTML string, security config.SecurityConfig) string {
+// is 0 when the spool did not open, which pins the client to single-shot.
+func injectUploadLimits(pageHTML string, security config.SecurityConfig, chunkedAvailable bool) string {
 	chunkedMax := int64(0)
-	if security.ChunkedUploadEnabled {
+	if chunkedAvailable {
 		chunkedMax = security.MaxChunkedUploadBytes()
 	}
 	snippet := fmt.Sprintf(
