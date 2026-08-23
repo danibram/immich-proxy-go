@@ -8,10 +8,11 @@ SKIP_BUILD="false"
 WITH_PLAYWRIGHT="false"
 PLAYWRIGHT_SECURITY_ONLY="false"
 RUN_CONFIG_CASES="true"
+RUN_CHUNKED_UPLOAD="true"
 
 usage() {
   cat <<'EOF'
-Usage: e2e/run.sh [--proxy caddy|traefik|both] [--keep-up] [--skip-build] [--with-playwright] [--no-config-cases]
+Usage: e2e/run.sh [--proxy caddy|traefik|both] [--keep-up] [--skip-build] [--with-playwright] [--no-config-cases] [--no-chunked-upload]
 
 Options:
   --proxy      Which reverse proxy scenario to validate (default: caddy)
@@ -20,6 +21,7 @@ Options:
   --with-playwright Run Playwright security check against the reverse-proxied share URL
   --playwright-security-only Run only share security Playwright specs (no gallery suite)
   --no-config-cases Run only one scenario using current defaults (skip config matrix)
+  --no-chunked-upload Skip the chunked-upload case (body-cap + multi-chunk)
 EOF
 }
 
@@ -48,6 +50,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-config-cases)
       RUN_CONFIG_CASES="false"
+      shift
+      ;;
+    --no-chunked-upload)
+      RUN_CHUNKED_UPLOAD="false"
       shift
       ;;
     -h|--help)
@@ -189,6 +195,23 @@ run_scenario() {
   echo "[e2e] Override-off share key: ${OVERRIDE_OFF_SHARE_KEY:-n/a}"
 }
 
+# Chunked-upload case: a reverse proxy (caddy-chunked) with a 2 MB request-body
+# cap stands in for Cloudflare's edge limit. A file above the cap fails as one
+# POST but succeeds chunked, and lands in Immich with the right checksum. Runs
+# only under caddy (it needs the size-limited Caddy site).
+run_chunked_upload_case() {
+  echo "[e2e] Chunked-upload case: recreating the proxy with a 1 MB chunk size"
+  IPP_OPTIONS_ALLOW_DOWNLOAD="true" \
+    IPP_SECURITY_HOTLINK_PROTECTION="false" \
+    IPP_SECURITY_CHUNKED_UPLOAD_ENABLED="true" \
+    IPP_SECURITY_UPLOAD_CHUNK_SIZE="1" \
+    IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE="64" \
+    "${compose[@]}" "${profiles[@]}" --profile chunked up -d --force-recreate proxy caddy-chunked
+
+  echo "[e2e] Uploading a multi-chunk file through caddy-chunked (2 MB body cap)"
+  "${compose[@]}" "${profiles[@]}" --profile chunked run --rm --no-deps chunked-tester
+}
+
 if [[ "${RUN_CONFIG_CASES}" == "true" ]]; then
   run_scenario "downloads-on-metadata-on" "true" "true" "200" "true" "true"
   run_scenario "downloads-off-metadata-on" "false" "true" "403" "true" "false"
@@ -230,6 +253,14 @@ if [[ "${WITH_PLAYWRIGHT}" == "true" && "${PLAYWRIGHT_SECURITY_ONLY}" != "true" 
   # Restore the default (hotlink off) proxy so a --keep-up stack behaves normally.
   IPP_OPTIONS_ALLOW_DOWNLOAD="true" IPP_SECURITY_HOTLINK_PROTECTION="false" \
     "${compose[@]}" "${profiles[@]}" up -d --force-recreate proxy >/dev/null 2>&1 || true
+fi
+
+if [[ "${RUN_CHUNKED_UPLOAD}" == "true" ]]; then
+  if [[ "${PROXY_MODE}" == "caddy" || "${PROXY_MODE}" == "both" ]]; then
+    run_chunked_upload_case
+  else
+    echo "[e2e] Skipping chunked-upload case: it needs the caddy proxy (got ${PROXY_MODE})"
+  fi
 fi
 
 if [[ "${PROXY_MODE}" == "caddy" || "${PROXY_MODE}" == "both" ]]; then

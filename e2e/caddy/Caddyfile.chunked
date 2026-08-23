@@ -1,0 +1,10 @@
+# Reverse proxy with a request-body cap that stands in for Cloudflare's free
+# 100 MB edge limit. Any single POST larger than max_size is rejected here with
+# 413 before it reaches the proxy, so a one-shot upload of a file above the cap
+# fails while the chunked path (each piece under the cap) gets through.
+:80 {
+	request_body {
+		max_size 2MB
+	}
+	reverse_proxy proxy:3000
+}

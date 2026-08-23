@@ -54,6 +54,9 @@ services:
       IPP_SECURITY_TRUST_PROXY_HEADERS: "true"
       IPP_SECURITY_PASSWORD_RATE_LIMIT: "100"
       IPP_SECURITY_HOTLINK_PROTECTION: "${IPP_SECURITY_HOTLINK_PROTECTION:-false}"
+      IPP_SECURITY_CHUNKED_UPLOAD_ENABLED: "${IPP_SECURITY_CHUNKED_UPLOAD_ENABLED:-true}"
+      IPP_SECURITY_UPLOAD_CHUNK_SIZE: "${IPP_SECURITY_UPLOAD_CHUNK_SIZE:-50}"
+      IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE: "${IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE:-2048}"
       IPP_OPTIONS_SHARE_MEDIA_CACHE_TTL: "${IPP_OPTIONS_SHARE_MEDIA_CACHE_TTL:-0}"
       IPP_OPTIONS_PROTECTED_MEDIA_CACHE_TTL: "${IPP_OPTIONS_PROTECTED_MEDIA_CACHE_TTL:-0}"
     depends_on:
@@ -75,6 +78,35 @@ services:
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
     restart: unless-stopped
+
+  # Reverse proxy with a 2 MB request-body cap, standing in for Cloudflare's
+  # free 100 MB edge limit, for the chunked-upload case.
+  caddy-chunked:
+    image: caddy:2.9.1-alpine
+    profiles: ["chunked"]
+    depends_on:
+      - proxy
+    ports:
+      - "8082:80"
+    volumes:
+      - ./caddy/Caddyfile.chunked:/etc/caddy/Caddyfile:ro
+    restart: unless-stopped
+
+  chunked-tester:
+    build:
+      context: ..
+      dockerfile: e2e/Dockerfile.tools
+    profiles: ["chunked"]
+    depends_on:
+      - caddy-chunked
+    entrypoint: ["/bin/bash", "/scripts/assert-chunked-upload.sh"]
+    environment:
+      BASE_URL: http://caddy-chunked
+      CHUNK_BYTES: "1048576"
+      CADDY_MAX_BYTES: "2097152"
+    volumes:
+      - ./scripts:/scripts:ro
+      - ./runtime:/runtime
 
   traefik:
     image: traefik:v3.1
