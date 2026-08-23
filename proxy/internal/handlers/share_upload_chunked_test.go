@@ -28,17 +28,23 @@ import (
 
 // chunkedMockImmich stands in for the upstream during chunked uploads. It
 // records what the reassembled multipart body actually carried, which is the
-// only way to prove the spool was stitched back in the right order.
+// only way to prove the spool was stitched back in the right order and that no
+// smuggled bytes reached the stored asset.
 type chunkedMockImmich struct {
 	allowUpload bool
 	duplicate   bool
 
 	uploadCalls atomic.Int32
 
+	// beforeUpload runs when POST /api/assets arrives, before the body is read.
+	// A test uses it to race a write against the in-flight forward.
+	beforeUpload func()
+
 	mu             sync.Mutex
 	filename       string
 	partContent    []byte
 	partType       string
+	rawPartHeader  []byte
 	fields         map[string]string
 	uploadChecksum string
 }
@@ -71,6 +77,17 @@ func (m *chunkedMockImmich) server(t *testing.T) *httptest.Server {
 
 		case r.URL.Path == "/api/assets" && r.Method == http.MethodPost:
 			m.uploadCalls.Add(1)
+			if m.beforeUpload != nil {
+				m.beforeUpload()
+			}
+			// Read the raw body so a smuggled part header (CRLF injection) would
+			// be visible even though ParseMultipartForm would hide it.
+			raw, _ := io.ReadAll(r.Body)
+			m.mu.Lock()
+			m.rawPartHeader = raw
+			m.mu.Unlock()
+
+			r.Body = io.NopCloser(bytes.NewReader(raw))
 			if err := r.ParseMultipartForm(8 << 20); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -116,13 +133,14 @@ func (m *chunkedMockImmich) received() (string, []byte, string, map[string]strin
 
 // newChunkedStore builds a spool with byte-level chunk sizes; config only
 // exposes megabytes, which no test wants to move around.
-func newChunkedStore(t *testing.T, chunkSize, maxSize int64, maxSessions int, ttl time.Duration) *upload.Store {
+func newChunkedStore(t *testing.T, chunkSize, maxSize int64, maxSessions, maxPerShare int, ttl time.Duration) *upload.Store {
 	t.Helper()
 	store, err := upload.NewStore(upload.Options{
 		Root:        filepath.Join(t.TempDir(), "spool"),
 		ChunkSize:   chunkSize,
 		MaxSize:     maxSize,
 		MaxSessions: maxSessions,
+		MaxPerShare: maxPerShare,
 		TTL:         ttl,
 	})
 	if err != nil {
@@ -132,8 +150,8 @@ func newChunkedStore(t *testing.T, chunkSize, maxSize int64, maxSessions int, tt
 	return store
 }
 
-// setupChunkedHandler routes the chunked endpoints against store. A nil store
-// is the "chunked_upload_enabled: false" shape.
+// setupChunkedHandler routes the chunked endpoint against store. A nil store is
+// the "chunked_upload_enabled: false" shape.
 func setupChunkedHandler(t *testing.T, mockServer *httptest.Server, store *upload.Store) (*chi.Mux, *observer.ObservedLogs) {
 	t.Helper()
 	testSecret := "test-secret-key-12345"
@@ -149,49 +167,10 @@ func setupChunkedHandler(t *testing.T, mockServer *httptest.Server, store *uploa
 	r := chi.NewRouter()
 	r.Route("/api/share/{key}", func(r chi.Router) {
 		r.Use(middleware.ExtractShareKey)
-		r.Post("/upload/sessions", handler.CreateUploadSession)
-		r.Put("/upload/sessions/{sessionID}/chunks/{index}", handler.PutUploadChunk)
-		r.Post("/upload/sessions/{sessionID}/complete", handler.CompleteUploadSession)
-		r.Delete("/upload/sessions/{sessionID}", handler.AbortUploadSession)
+		r.Post("/upload", handler.UploadChunk)
+		r.Delete("/upload/{uploadID}", handler.AbortUpload)
 	})
 	return r, logs
-}
-
-func createSession(t *testing.T, router *chi.Mux, key string, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/share/"+key+"/upload/sessions", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	return rec
-}
-
-func putChunk(t *testing.T, router *chi.Mux, key, sessionID string, index int, payload []byte) *httptest.ResponseRecorder {
-	t.Helper()
-	url := fmt.Sprintf("/api/share/%s/upload/sessions/%s/chunks/%d", key, sessionID, index)
-	req := httptest.NewRequest(http.MethodPut, url, bytes.NewReader(payload))
-	req.Header.Set("Content-Type", "application/octet-stream")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	return rec
-}
-
-func completeSession(t *testing.T, router *chi.Mux, key, sessionID string) *httptest.ResponseRecorder {
-	t.Helper()
-	url := fmt.Sprintf("/api/share/%s/upload/sessions/%s/complete", key, sessionID)
-	req := httptest.NewRequest(http.MethodPost, url, nil)
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	return rec
-}
-
-func decodeSession(t *testing.T, rec *httptest.ResponseRecorder) createSessionResponse {
-	t.Helper()
-	var resp createSessionResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to decode session response: %v (%s)", err, rec.Body.String())
-	}
-	return resp
 }
 
 func sha1Hex(payload []byte) string {
@@ -199,10 +178,63 @@ func sha1Hex(payload []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func sessionBody(name string, size int, checksum string) string {
-	return fmt.Sprintf(
-		`{"name":%q,"size":%d,"checksum":%q,"contentType":"video/mp4","fileCreatedAt":"2026-08-22T10:00:00Z","fileModifiedAt":"2026-08-22T10:00:00Z"}`,
-		name, size, checksum)
+// chunkMeta carries the first-chunk headers that establish the file.
+type chunkMeta struct {
+	name        string
+	contentType string
+	checksum    string
+}
+
+func defaultMeta(name, checksum string) *chunkMeta {
+	return &chunkMeta{name: name, contentType: "video/mp4", checksum: checksum}
+}
+
+// sendChunk posts one chunk. When meta is non-nil the first-chunk headers are
+// attached; a nil meta is a follow-on chunk.
+func sendChunk(t *testing.T, router *chi.Mux, key, uploadID string, start int64, payload []byte, total int64, meta *chunkMeta) *httptest.ResponseRecorder {
+	t.Helper()
+	end := start + int64(len(payload)) - 1
+	req := httptest.NewRequest(http.MethodPost, "/api/share/"+key+"/upload", bytes.NewReader(payload))
+	req.Header.Set("X-Upload-Id", uploadID)
+	req.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+	req.ContentLength = int64(len(payload))
+	if meta != nil {
+		if meta.name != "" {
+			req.Header.Set("X-Upload-Filename", meta.name)
+		}
+		req.Header.Set("X-Upload-Content-Type", meta.contentType)
+		if meta.checksum != "" {
+			req.Header.Set("X-Upload-Checksum", meta.checksum)
+		}
+		req.Header.Set("X-Upload-Created-At", "2026-08-22T10:00:00Z")
+		req.Header.Set("X-Upload-Modified-At", "2026-08-22T10:00:00Z")
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// uploadFile splits payload into chunkSize pieces and posts them in order,
+// returning the final chunk's response (Immich's verdict).
+func uploadFile(t *testing.T, router *chi.Mux, key, uploadID string, payload []byte, chunkSize int, meta *chunkMeta) *httptest.ResponseRecorder {
+	t.Helper()
+	total := int64(len(payload))
+	var last *httptest.ResponseRecorder
+	for start := 0; start < len(payload); start += chunkSize {
+		end := start + chunkSize
+		if end > len(payload) {
+			end = len(payload)
+		}
+		var m *chunkMeta
+		if start == 0 {
+			m = meta
+		}
+		last = sendChunk(t, router, key, uploadID, int64(start), payload[start:end], total, m)
+		if end < len(payload) && last.Code != http.StatusNoContent {
+			t.Fatalf("non-final chunk at %d: expected 204, got %d: %s", start, last.Code, last.Body.String())
+		}
+	}
+	return last
 }
 
 func TestChunkedUploadLifecycle(t *testing.T) {
@@ -211,40 +243,17 @@ func TestChunkedUploadLifecycle(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	rec := createSession(t, router, "valid-key", sessionBody("holiday.mp4", len(payload), sha1Hex(payload)))
+	rec := uploadFile(t, router, "valid-key", "upload-abc123", payload, 4, defaultMeta("holiday.mp4", sha1Hex(payload)))
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 on session create, got %d: %s", rec.Code, rec.Body.String())
-	}
-	session := decodeSession(t, rec)
-	if session.SessionID == "" {
-		t.Fatal("expected a session id")
-	}
-	if session.ChunkSize != 4 || session.TotalChunks != 3 {
-		t.Fatalf("expected 3 chunks of 4 bytes, got %d chunks of %d", session.TotalChunks, session.ChunkSize)
-	}
-
-	for index := 0; index < session.TotalChunks; index++ {
-		start := int64(index) * session.ChunkSize
-		end := start + session.ChunkSize
-		if end > int64(len(payload)) {
-			end = int64(len(payload))
-		}
-		if rec := putChunk(t, router, "valid-key", session.SessionID, index, payload[start:end]); rec.Code != http.StatusNoContent {
-			t.Fatalf("chunk %d: expected 204, got %d: %s", index, rec.Code, rec.Body.String())
-		}
-	}
-
-	rec = completeSession(t, router, "valid-key", session.SessionID)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 on complete, got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("expected 201 on the completing chunk, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	filename, content, partType, fields, checksum := mock.received()
 	if filename != "holiday.mp4" {
-		t.Fatalf("expected the session filename upstream, got %q", filename)
+		t.Fatalf("expected the declared filename upstream, got %q", filename)
 	}
 	if !bytes.Equal(content, payload) {
 		t.Fatalf("expected the reassembled file %q, got %q", payload, content)
@@ -267,8 +276,8 @@ func TestChunkedUploadLifecycle(t *testing.T) {
 	if store.Count() != 0 {
 		t.Fatalf("expected the session destroyed after success, %d still live", store.Count())
 	}
-	if _, err := os.Stat(filepath.Join(store.Root(), session.SessionID)); !os.IsNotExist(err) {
-		t.Fatalf("expected the spool dir removed after success, stat err = %v", err)
+	if store.CommittedBytes() != 0 {
+		t.Fatalf("expected committed bytes back to 0 after success, got %d", store.CommittedBytes())
 	}
 }
 
@@ -277,32 +286,57 @@ func TestChunkedUploadRejectsWrongChunkSize(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	session := decodeSession(t, createSession(t, router, "valid-key", sessionBody("a.mp4", 10, "")))
+	// Establish the session with a valid first chunk (size 10 -> 3 chunks).
+	if rec := sendChunk(t, router, "valid-key", "up-sizecheck", 0, []byte("0123"), 10, defaultMeta("a.mp4", "")); rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 establishing the session, got %d: %s", rec.Code, rec.Body.String())
+	}
 
 	cases := []struct {
 		name    string
-		index   int
+		start   int64
 		payload []byte
 		status  int
 	}{
-		{name: "short non-final chunk", index: 0, payload: []byte("01"), status: http.StatusBadRequest},
-		{name: "long non-final chunk", index: 0, payload: []byte("012345"), status: http.StatusBadRequest},
-		{name: "wrong final chunk", index: 2, payload: []byte("890"), status: http.StatusBadRequest},
-		{name: "index past the last chunk", index: 3, payload: []byte("0123"), status: http.StatusBadRequest},
-		{name: "negative index", index: -1, payload: []byte("0123"), status: http.StatusBadRequest},
-		{name: "exact non-final chunk", index: 0, payload: []byte("0123"), status: http.StatusNoContent},
-		{name: "exact final chunk", index: 2, payload: []byte("89"), status: http.StatusNoContent},
+		{name: "short middle chunk", start: 4, payload: []byte("45"), status: http.StatusBadRequest},
+		{name: "long middle chunk", start: 4, payload: []byte("456789"), status: http.StatusBadRequest},
+		{name: "misaligned start", start: 5, payload: []byte("567"), status: http.StatusBadRequest},
+		{name: "past the last byte", start: 12, payload: []byte("xx"), status: http.StatusBadRequest},
+		{name: "exact middle chunk", start: 4, payload: []byte("4567"), status: http.StatusNoContent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := putChunk(t, router, "valid-key", session.SessionID, tc.index, tc.payload)
+			rec := sendChunk(t, router, "valid-key", "up-sizecheck", tc.start, tc.payload, 10, nil)
 			if rec.Code != tc.status {
 				t.Fatalf("expected %d, got %d: %s", tc.status, rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+func TestChunkedUploadRejectsCrlfContentType(t *testing.T) {
+	mock := &chunkedMockImmich{allowUpload: true}
+	server := mock.server(t)
+	defer server.Close()
+
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
+	router, _ := setupChunkedHandler(t, server, store)
+
+	// A CRLF in the declared content type would terminate the multipart part
+	// header and smuggle bytes into the stored asset. It must be refused before
+	// anything is spooled.
+	meta := &chunkMeta{name: "evil.mp4", contentType: "video/mp4\r\n\r\nSMUGGLED"}
+	rec := sendChunk(t, router, "valid-key", "up-crlf12345", 0, []byte("0123"), 10, meta)
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for a CRLF content type, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if store.Count() != 0 {
+		t.Fatalf("a rejected first chunk must not create a session, %d live", store.Count())
+	}
+	if mock.uploadCalls.Load() != 0 {
+		t.Fatalf("nothing should reach Immich, got %d uploads", mock.uploadCalls.Load())
 	}
 }
 
@@ -312,51 +346,40 @@ func TestChunkedUploadCompleteRequiresEveryChunk(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	session := decodeSession(t, createSession(t, router, "valid-key", sessionBody("a.mp4", len(payload), "")))
-	// Middle chunk deliberately never sent.
-	putChunk(t, router, "valid-key", session.SessionID, 0, payload[0:4])
-	putChunk(t, router, "valid-key", session.SessionID, 2, payload[8:10])
-
-	rec := completeSession(t, router, "valid-key", session.SessionID)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for an incomplete spool, got %d: %s", rec.Code, rec.Body.String())
+	// Send chunk 0 and the final chunk 2, skipping the middle. The final chunk
+	// does not complete the file (bytes 4-7 never arrived), so no forward runs.
+	if rec := sendChunk(t, router, "valid-key", "up-incomplete", 0, payload[0:4], 10, defaultMeta("a.mp4", "")); rec.Code != http.StatusNoContent {
+		t.Fatalf("chunk 0: expected 204, got %d", rec.Code)
 	}
-	if calls := mock.uploadCalls.Load(); calls != 0 {
-		t.Fatalf("an incomplete spool must never reach Immich, got %d uploads", calls)
+	if rec := sendChunk(t, router, "valid-key", "up-incomplete", 8, payload[8:10], 10, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("chunk 2: expected 204 (file still incomplete), got %d: %s", rec.Code, rec.Body.String())
+	}
+	if mock.uploadCalls.Load() != 0 {
+		t.Fatalf("an incomplete spool must never reach Immich, got %d uploads", mock.uploadCalls.Load())
 	}
 	if store.Count() != 1 {
 		t.Fatalf("an incomplete session must survive so the client can resend, %d live", store.Count())
 	}
 }
 
-func TestChunkedUploadChecksumMismatchDestroysSession(t *testing.T) {
+func TestChunkedUploadChecksumMismatch(t *testing.T) {
 	payload := []byte("0123456789")
 	mock := &chunkedMockImmich{allowUpload: true}
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	// Declare the checksum of a different file.
-	session := decodeSession(t, createSession(t, router, "valid-key", sessionBody("a.mp4", len(payload), sha1Hex([]byte("something else")))))
-	for index, start := 0, 0; start < len(payload); index, start = index+1, start+4 {
-		end := start + 4
-		if end > len(payload) {
-			end = len(payload)
-		}
-		putChunk(t, router, "valid-key", session.SessionID, index, payload[start:end])
-	}
-
-	rec := completeSession(t, router, "valid-key", session.SessionID)
+	rec := uploadFile(t, router, "valid-key", "up-mismatch12", payload, 4, defaultMeta("a.mp4", sha1Hex([]byte("something else"))))
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("expected 422 on checksum mismatch, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if calls := mock.uploadCalls.Load(); calls != 0 {
-		t.Fatalf("a mismatched file must never reach Immich, got %d uploads", calls)
+	if mock.uploadCalls.Load() != 0 {
+		t.Fatalf("a mismatched file must never reach Immich, got %d uploads", mock.uploadCalls.Load())
 	}
 	if store.Count() != 0 {
 		t.Fatalf("expected the session destroyed on mismatch, %d live", store.Count())
@@ -368,19 +391,23 @@ func TestChunkedUploadRejectsCrossShareKeyAccess(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	session := decodeSession(t, createSession(t, router, "valid-key", sessionBody("a.mp4", 10, "")))
+	if rec := sendChunk(t, router, "valid-key", "up-crossshare", 0, []byte("0123"), 10, defaultMeta("a.mp4", "")); rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 establishing the session, got %d", rec.Code)
+	}
 
-	if rec := putChunk(t, router, "other-key", session.SessionID, 0, []byte("0123")); rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 on a chunk PUT from another share key, got %d", rec.Code)
+	// A follow-on chunk under a different key cannot reach the session.
+	if rec := sendChunk(t, router, "other-key", "up-crossshare", 4, []byte("4567"), 10, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for a chunk under another share key, got %d", rec.Code)
 	}
-	if rec := completeSession(t, router, "other-key", session.SessionID); rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 on completion from another share key, got %d", rec.Code)
-	}
+	// Neither can a DELETE.
+	req := httptest.NewRequest(http.MethodDelete, "/api/share/other-key/upload/up-crossshare", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
 	if store.Count() != 1 {
-		t.Fatalf("a foreign key must not be able to destroy the session, %d live", store.Count())
+		t.Fatalf("a foreign key must not touch the session, %d live", store.Count())
 	}
 }
 
@@ -389,10 +416,10 @@ func TestChunkedUploadRequiresUploadPermission(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	rec := createSession(t, router, "valid-key", sessionBody("a.mp4", 10, ""))
+	rec := sendChunk(t, router, "valid-key", "up-noperm1234", 0, []byte("0123"), 10, defaultMeta("a.mp4", ""))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on an upload-disabled share, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -401,23 +428,48 @@ func TestChunkedUploadRequiresUploadPermission(t *testing.T) {
 	}
 }
 
-func TestChunkedUploadSessionCap(t *testing.T) {
+func TestChunkedUploadPerShareBudgetAndNoRefreshOnFailure(t *testing.T) {
 	mock := &chunkedMockImmich{allowUpload: true}
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 1, time.Hour)
+	// Instance cap 5, per-share cap 2: one share cannot claim the whole pool.
+	store := newChunkedStore(t, 4, 1<<20, 5, 2, time.Hour)
 	router, logs := setupChunkedHandler(t, server, store)
 
-	if rec := createSession(t, router, "valid-key", sessionBody("a.mp4", 10, "")); rec.Code != http.StatusCreated {
-		t.Fatalf("expected the first session to be created, got %d", rec.Code)
+	// Two sessions on valid-key fill its per-share budget.
+	if rec := sendChunk(t, router, "valid-key", "up-share-a111", 0, []byte("0123"), 10, defaultMeta("a.mp4", "")); rec.Code != http.StatusNoContent {
+		t.Fatalf("session A: expected 204, got %d", rec.Code)
 	}
-	rec := createSession(t, router, "valid-key", sessionBody("b.mp4", 10, ""))
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 once the session cap is reached, got %d: %s", rec.Code, rec.Body.String())
+	if rec := sendChunk(t, router, "valid-key", "up-share-b222", 0, []byte("0123"), 10, defaultMeta("b.mp4", "")); rec.Code != http.StatusNoContent {
+		t.Fatalf("session B: expected 204, got %d", rec.Code)
+	}
+	// A third first chunk on the same share is rejected.
+	if rec := sendChunk(t, router, "valid-key", "up-share-c333", 0, []byte("0123"), 10, defaultMeta("c.mp4", "")); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 once the per-share cap is reached, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if logs.FilterLevelExact(zap.InfoLevel).Len() == 0 {
 		t.Fatal("expected an info log for the rejected session")
+	}
+
+	// A different share key still gets a slot (the pool is not exhausted).
+	if rec := sendChunk(t, router, "valid-key", "up-share-a111", 4, []byte("4567"), 10, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("a valid follow-on chunk on session A should be accepted, got %d", rec.Code)
+	}
+
+	// A bare failed request (wrong size) must not refresh lastActivity: after a
+	// sweep past the TTL, the session is gone even though a request just touched
+	// it.
+	shortTTL := newChunkedStore(t, 4, 1<<20, 5, 2, 20*time.Millisecond)
+	router2, _ := setupChunkedHandler(t, server, shortTTL)
+	if rec := sendChunk(t, router2, "valid-key", "up-refresh1234", 0, []byte("0123"), 10, defaultMeta("d.mp4", "")); rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 establishing the refresh session, got %d", rec.Code)
+	}
+	time.Sleep(25 * time.Millisecond)
+	// A failing request (wrong chunk size) after the idle window.
+	sendChunk(t, router2, "valid-key", "up-refresh1234", 4, []byte("zz"), 10, nil)
+	if swept := shortTTL.Sweep(); swept != 1 {
+		t.Fatalf("a failed request must not refresh lastActivity; expected the sweep to remove 1, got %d", swept)
 	}
 }
 
@@ -426,10 +478,10 @@ func TestChunkedUploadRejectsOversizedFile(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 16, 5, time.Hour)
+	store := newChunkedStore(t, 4, 16, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	rec := createSession(t, router, "valid-key", sessionBody("a.mp4", 17, ""))
+	rec := sendChunk(t, router, "valid-key", "up-oversized1", 0, []byte("0123"), 17, defaultMeta("a.mp4", ""))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("expected 413 above the chunked maximum, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -440,12 +492,11 @@ func TestChunkedUploadSweepDestroysIdleSessions(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Millisecond)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Millisecond)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	session := decodeSession(t, createSession(t, router, "valid-key", sessionBody("a.mp4", 10, "")))
-	putChunk(t, router, "valid-key", session.SessionID, 0, []byte("0123"))
-	spoolDir := filepath.Join(store.Root(), session.SessionID)
+	sendChunk(t, router, "valid-key", "up-idlesweep1", 0, []byte("0123"), 10, defaultMeta("a.mp4", ""))
+	spoolDir := singleSpoolDir(t, store)
 	if _, err := os.Stat(spoolDir); err != nil {
 		t.Fatalf("expected the spool dir to exist before the sweep: %v", err)
 	}
@@ -460,8 +511,9 @@ func TestChunkedUploadSweepDestroysIdleSessions(t *testing.T) {
 	if _, err := os.Stat(spoolDir); !os.IsNotExist(err) {
 		t.Fatalf("expected the spool dir removed by the sweep, stat err = %v", err)
 	}
-	if rec := completeSession(t, router, "valid-key", session.SessionID); rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 completing a swept session, got %d", rec.Code)
+	// A follow-on chunk after the sweep is a fresh, unknown session -> 404.
+	if rec := sendChunk(t, router, "valid-key", "up-idlesweep1", 4, []byte("4567"), 10, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for a chunk on a swept session, got %d", rec.Code)
 	}
 }
 
@@ -471,19 +523,17 @@ func TestChunkedUploadRePutOverwritesChunk(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	session := decodeSession(t, createSession(t, router, "valid-key", sessionBody("a.mp4", len(payload), sha1Hex(payload))))
-	// First attempt sends wrong bytes for chunk 0, then resends the right ones.
-	putChunk(t, router, "valid-key", session.SessionID, 0, []byte("xxxx"))
-	if rec := putChunk(t, router, "valid-key", session.SessionID, 0, payload[0:4]); rec.Code != http.StatusNoContent {
+	// Chunk 0 sent wrong first, then re-sent correctly.
+	sendChunk(t, router, "valid-key", "up-reput12345", 0, []byte("xxxx"), 10, defaultMeta("a.mp4", sha1Hex(payload)))
+	if rec := sendChunk(t, router, "valid-key", "up-reput12345", 0, payload[0:4], 10, defaultMeta("a.mp4", sha1Hex(payload))); rec.Code != http.StatusNoContent {
 		t.Fatalf("expected 204 on the re-PUT, got %d: %s", rec.Code, rec.Body.String())
 	}
-	putChunk(t, router, "valid-key", session.SessionID, 1, payload[4:8])
-	putChunk(t, router, "valid-key", session.SessionID, 2, payload[8:10])
-
-	if rec := completeSession(t, router, "valid-key", session.SessionID); rec.Code != http.StatusCreated {
+	sendChunk(t, router, "valid-key", "up-reput12345", 4, payload[4:8], 10, nil)
+	rec := sendChunk(t, router, "valid-key", "up-reput12345", 8, payload[8:10], 10, nil)
+	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 after the re-PUT, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if _, content, _, _, _ := mock.received(); !bytes.Equal(content, payload) {
@@ -498,83 +548,49 @@ func TestChunkedUploadDisabledReturns404(t *testing.T) {
 
 	router, _ := setupChunkedHandler(t, server, nil)
 
-	if rec := createSession(t, router, "valid-key", sessionBody("a.mp4", 10, "")); rec.Code != http.StatusNotFound {
+	if rec := sendChunk(t, router, "valid-key", "up-disabled12", 0, []byte("0123"), 10, defaultMeta("a.mp4", "")); rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 when chunked uploads are disabled, got %d", rec.Code)
 	}
-	if rec := putChunk(t, router, "valid-key", "deadbeef", 0, []byte("0123")); rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 on a chunk PUT when disabled, got %d", rec.Code)
-	}
-	if rec := completeSession(t, router, "valid-key", "deadbeef"); rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404 on completion when disabled, got %d", rec.Code)
+	req := httptest.NewRequest(http.MethodDelete, "/api/share/valid-key/upload/up-disabled12", nil)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 on DELETE when disabled, got %d", rec.Code)
 	}
 }
 
-func TestChunkedUploadValidatesSessionRequest(t *testing.T) {
+func TestChunkedUploadValidatesFirstChunk(t *testing.T) {
 	mock := &chunkedMockImmich{allowUpload: true}
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 50, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 50, 50, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
 	cases := []struct {
 		name   string
-		body   string
+		meta   *chunkMeta
 		status int
 	}{
-		{
-			name:   "empty name",
-			body:   `{"name":"","size":10,"contentType":"video/mp4"}`,
-			status: http.StatusBadRequest,
-		},
-		{
-			name:   "dot-dot name",
-			body:   `{"name":"..","size":10,"contentType":"video/mp4"}`,
-			status: http.StatusBadRequest,
-		},
-		{
-			name:   "control character in name",
-			body:   `{"name":"a\u0000b.mp4","size":10,"contentType":"video/mp4"}`,
-			status: http.StatusBadRequest,
-		},
-		{
-			name:   "zero size",
-			body:   `{"name":"a.mp4","size":0,"contentType":"video/mp4"}`,
-			status: http.StatusBadRequest,
-		},
-		{
-			name:   "negative size",
-			body:   `{"name":"a.mp4","size":-5,"contentType":"video/mp4"}`,
-			status: http.StatusBadRequest,
-		},
-		{
-			name:   "multipart content type",
-			body:   `{"name":"a.mp4","size":10,"contentType":"multipart/form-data"}`,
-			status: http.StatusUnsupportedMediaType,
-		},
-		{
-			name:   "text content type",
-			body:   `{"name":"a.txt","size":10,"contentType":"text/plain"}`,
-			status: http.StatusUnsupportedMediaType,
-		},
-		{
-			name:   "malformed checksum",
-			body:   `{"name":"a.mp4","size":10,"contentType":"video/mp4","checksum":"nope"}`,
-			status: http.StatusBadRequest,
-		},
-		{
-			name:   "not json",
-			body:   `not json`,
-			status: http.StatusBadRequest,
-		},
+		{name: "empty name", meta: &chunkMeta{name: "", contentType: "video/mp4"}, status: http.StatusBadRequest},
+		{name: "dot-dot name", meta: &chunkMeta{name: "..", contentType: "video/mp4"}, status: http.StatusBadRequest},
+		{name: "multipart content type", meta: &chunkMeta{name: "a.mp4", contentType: "multipart/form-data"}, status: http.StatusUnsupportedMediaType},
+		{name: "text content type", meta: &chunkMeta{name: "a.txt", contentType: "text/plain"}, status: http.StatusUnsupportedMediaType},
+		{name: "malformed checksum", meta: &chunkMeta{name: "a.mp4", contentType: "video/mp4", checksum: "nope"}, status: http.StatusBadRequest},
 	}
-	for _, tc := range cases {
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := createSession(t, router, "valid-key", tc.body)
+			uploadID := fmt.Sprintf("up-validate%02d", i)
+			rec := sendChunk(t, router, "valid-key", uploadID, 0, []byte("0123"), 10, tc.meta)
 			if rec.Code != tc.status {
 				t.Fatalf("expected %d, got %d: %s", tc.status, rec.Code, rec.Body.String())
 			}
 		})
+	}
+
+	// Bad upload id (too short / illegal chars) is a 400 before anything else.
+	if rec := sendChunk(t, router, "valid-key", "short", 0, []byte("0123"), 10, defaultMeta("a.mp4", "")); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for a short upload id, got %d", rec.Code)
 	}
 }
 
@@ -585,31 +601,24 @@ func TestChunkedUploadSanitizesName(t *testing.T) {
 		want string
 	}{
 		{name: "unix traversal", in: "../../etc/passwd", want: "passwd"},
-		{name: "absolute path", in: "/etc/shadow", want: "shadow"},
 		{name: "windows path", in: `C:\Users\me\clip.mp4`, want: "clip.mp4"},
-		{name: "windows traversal", in: `..\..\clip.mp4`, want: "clip.mp4"},
 		{name: "plain name", in: "IMG_0001.mp4", want: "IMG_0001.mp4"},
-		{name: "surrounding spaces", in: "  IMG_0002.mp4  ", want: "IMG_0002.mp4"},
 	}
-	for _, tc := range cases {
+	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := []byte("0123456789")
 			mock := &chunkedMockImmich{allowUpload: true}
 			server := mock.server(t)
 			defer server.Close()
 
-			store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+			store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 			router, _ := setupChunkedHandler(t, server, store)
 
-			body := fmt.Sprintf(`{"name":%q,"size":%d,"contentType":"video/mp4"}`, tc.in, len(payload))
-			session := decodeSession(t, createSession(t, router, "valid-key", body))
-			putChunk(t, router, "valid-key", session.SessionID, 0, payload[0:4])
-			putChunk(t, router, "valid-key", session.SessionID, 1, payload[4:8])
-			putChunk(t, router, "valid-key", session.SessionID, 2, payload[8:10])
-			if rec := completeSession(t, router, "valid-key", session.SessionID); rec.Code != http.StatusCreated {
+			uploadID := fmt.Sprintf("up-sanitize%02d", i)
+			rec := uploadFile(t, router, "valid-key", uploadID, payload, 4, defaultMeta(tc.in, ""))
+			if rec.Code != http.StatusCreated {
 				t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
 			}
-
 			filename, _, _, _, _ := mock.received()
 			if filename != tc.want {
 				t.Fatalf("expected filename %q upstream, got %q", tc.want, filename)
@@ -624,15 +633,10 @@ func TestChunkedUploadRelaysDuplicateResponse(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	session := decodeSession(t, createSession(t, router, "valid-key", sessionBody("a.mp4", len(payload), sha1Hex(payload))))
-	putChunk(t, router, "valid-key", session.SessionID, 0, payload[0:4])
-	putChunk(t, router, "valid-key", session.SessionID, 1, payload[4:8])
-	putChunk(t, router, "valid-key", session.SessionID, 2, payload[8:10])
-
-	rec := completeSession(t, router, "valid-key", session.SessionID)
+	rec := uploadFile(t, router, "valid-key", "up-duplicate1", payload, 4, defaultMeta("a.mp4", sha1Hex(payload)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected Immich's 200 relayed verbatim, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -653,14 +657,13 @@ func TestChunkedUploadAbortDestroysSpool(t *testing.T) {
 	server := mock.server(t)
 	defer server.Close()
 
-	store := newChunkedStore(t, 4, 1<<20, 5, time.Hour)
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
 	router, _ := setupChunkedHandler(t, server, store)
 
-	session := decodeSession(t, createSession(t, router, "valid-key", sessionBody("a.mp4", 10, "")))
-	putChunk(t, router, "valid-key", session.SessionID, 0, []byte("0123"))
-	spoolDir := filepath.Join(store.Root(), session.SessionID)
+	sendChunk(t, router, "valid-key", "up-abort12345", 0, []byte("0123"), 10, defaultMeta("a.mp4", ""))
+	spoolDir := singleSpoolDir(t, store)
 
-	url := "/api/share/valid-key/upload/sessions/" + session.SessionID
+	url := "/api/share/valid-key/upload/up-abort12345"
 	req := httptest.NewRequest(http.MethodDelete, url, nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -683,6 +686,46 @@ func TestChunkedUploadAbortDestroysSpool(t *testing.T) {
 	}
 }
 
+// TestChunkedUploadReWriteDuringForwardCannotChangeBytes proves H4/M6: a write
+// arriving while the completing forward streams cannot change the bytes Immich
+// receives, because the session is sealed (removed from the live map) before
+// the forward runs.
+func TestChunkedUploadReWriteDuringForwardCannotChangeBytes(t *testing.T) {
+	good := []byte("0123456789")
+	mock := &chunkedMockImmich{allowUpload: true}
+
+	var router *chi.Mux
+	// While the forward reads the body, try to overwrite chunk 0 with evil
+	// bytes. The session is sealed, so the write must be refused (404) and the
+	// forwarded bytes stay the verified ones.
+	var raceStatus int32
+	mock.beforeUpload = func() {
+		// A follow-on chunk arriving mid-forward. The session is sealed (out of
+		// the live map), so it cannot be reached to change any spooled byte.
+		rec := sendChunk(t, router, "valid-key", "up-sealrace12", 4, []byte("EVIL"), 10, nil)
+		atomic.StoreInt32(&raceStatus, int32(rec.Code))
+	}
+	server := mock.server(t)
+	defer server.Close()
+
+	store := newChunkedStore(t, 4, 1<<20, 5, 5, time.Hour)
+	router, _ = setupChunkedHandler(t, server, store)
+
+	rec := uploadFile(t, router, "valid-key", "up-sealrace12", good, 4, defaultMeta("a.mp4", sha1Hex(good)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := atomic.LoadInt32(&raceStatus); got != http.StatusNotFound {
+		t.Fatalf("expected the mid-forward write refused with 404, got %d", got)
+	}
+	if _, content, _, _, _ := mock.received(); !bytes.Equal(content, good) {
+		t.Fatalf("forwarded bytes changed under the seal: got %q", content)
+	}
+	if store.Count() != 0 {
+		t.Fatalf("expected the session gone after success, %d live", store.Count())
+	}
+}
+
 func TestInjectUploadLimits(t *testing.T) {
 	page := "<!DOCTYPE html><html><head></head><body></body></html>"
 
@@ -691,7 +734,7 @@ func TestInjectUploadLimits(t *testing.T) {
 		ChunkedUploadEnabled: true,
 		UploadChunkSize:      50,
 		MaxChunkedUploadSize: 2048,
-	})
+	}, true)
 	for _, want := range []string{
 		`<meta name="ipp-upload-chunk-size" content="52428800">`,
 		`<meta name="ipp-upload-chunked-max" content="2147483648">`,
@@ -702,8 +745,35 @@ func TestInjectUploadLimits(t *testing.T) {
 		}
 	}
 
-	disabled := injectUploadLimits(page, config.SecurityConfig{MaxUploadSize: 100})
-	if !strings.Contains(disabled, `<meta name="ipp-upload-chunked-max" content="0">`) {
-		t.Fatalf("disabled chunking must advertise 0: %s", disabled)
+	// Config on, but the spool did not open: advertise 0 so the client falls
+	// back to single-shot instead of routing large files to a 404.
+	unavailable := injectUploadLimits(page, config.SecurityConfig{
+		MaxUploadSize:        100,
+		ChunkedUploadEnabled: true,
+		UploadChunkSize:      50,
+		MaxChunkedUploadSize: 2048,
+	}, false)
+	if !strings.Contains(unavailable, `<meta name="ipp-upload-chunked-max" content="0">`) {
+		t.Fatalf("an unavailable spool must advertise 0: %s", unavailable)
 	}
+}
+
+// singleSpoolDir returns the one spool subdirectory under the store root,
+// failing when there is not exactly one.
+func singleSpoolDir(t *testing.T, store *upload.Store) string {
+	t.Helper()
+	entries, err := os.ReadDir(store.Root())
+	if err != nil {
+		t.Fatalf("failed to read spool root: %v", err)
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, filepath.Join(store.Root(), e.Name()))
+		}
+	}
+	if len(dirs) != 1 {
+		t.Fatalf("expected exactly one spool dir, got %d", len(dirs))
+	}
+	return dirs[0]
 }

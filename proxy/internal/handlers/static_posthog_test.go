@@ -80,7 +80,7 @@ func TestStaticHandlerDisablesCacheWhenTTLIsZero(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := NewStaticHandler(dir, nil, config.PostHogConfig{}, config.SecurityConfig{}, 0, zap.NewNop())
+	handler := NewStaticHandler(dir, nil, config.PostHogConfig{}, config.SecurityConfig{}, false, 0, zap.NewNop())
 	req := httptest.NewRequest(http.MethodGet, "/assets/app.js", nil)
 	rec := httptest.NewRecorder()
 

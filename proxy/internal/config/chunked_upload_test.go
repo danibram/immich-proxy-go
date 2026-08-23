@@ -59,6 +59,22 @@ func TestLoadRejectsMaxSmallerThanChunk(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsMaxAboveUpperBound(t *testing.T) {
+	// The spool worst case is max_upload_sessions * max_chunked_upload_size, so
+	// an unbounded declared max would let one config fill the disk.
+	path := writeConfig(t, "security:\n  max_chunked_upload_size: 100000\n")
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected a max above the upper bound to fail config loading")
+	}
+}
+
+func TestLoadRejectsNegativePerShareCap(t *testing.T) {
+	path := writeConfig(t, "security:\n  max_upload_sessions_per_share: -1\n")
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected a negative per-share cap to fail config loading")
+	}
+}
+
 func TestLoadSkipsChunkedValidationWhenDisabled(t *testing.T) {
 	path := writeConfig(t, "security:\n  chunked_upload_enabled: false\n  upload_chunk_size: 0\n")
 	cfg, err := Load(path)
