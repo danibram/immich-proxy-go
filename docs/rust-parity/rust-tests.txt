@@ -65,4 +65,3 @@ test upload::tests::direct_relays_bytes_checksum_and_only_adds_v2_album_assets .
 test download::tests::create_checks_permissions_expiration_and_the_whole_selection ... ok
 
 test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.42s
-

@@ -11,11 +11,6 @@ export interface DownloadMedia {
   downloadAsZip: (...args: Parameters<typeof api.downloadAsZip>) => Promise<string | Blob>;
 }
 
-export interface DownloadMedia {
-  getOriginalUrl: typeof api.getOriginalUrl;
-  downloadAsZip: (...args: Parameters<typeof api.downloadAsZip>) => Promise<string | Blob>;
-}
-
 export interface DownloadState {
   isOpen: boolean;
   progress: number;
