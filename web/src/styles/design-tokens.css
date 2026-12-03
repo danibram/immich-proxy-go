@@ -1,7 +1,6 @@
 :root {
   --white: #ffffff;
   --cream: #ecfdf3;
-  /* Own warm green (OKLCH), deliberately not a framework default. */
   --accent: oklch(0.72 0.17 152);
   --accent-press: oklch(0.6 0.15 152);
   --black: #0c0b0b;

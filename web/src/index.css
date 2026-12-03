@@ -31,9 +31,6 @@ body {
   display: none;
 }
 
-/* Justified gallery — share album.
-   The virtual timeline (AssetTimeline readMetrics) reads these vars to
-   compute row geometry in JS; keep them in sync with the rendered chrome. */
 .app-share {
   --gallery-row-height: 118px;
   --gallery-gap: 2px;

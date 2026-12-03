@@ -1,6 +1,6 @@
 use super::names::{EntryNames, entry_name};
-use crate::model;
-use crate::{App, Credentials, upstream::Operation};
+use crate::immich::model;
+use crate::{App, immich::Operation, share::Credentials};
 use axum::http::{HeaderMap, StatusCode, header};
 use futures_util::{StreamExt, stream};
 use rawzip::ZipArchiveWriter;
@@ -58,7 +58,7 @@ async fn stage(
     asset: Asset,
 ) -> Result<(usize, Staged), &'static str> {
     const FAILURE: &str = "Could not prepare every requested file";
-    let quality = crate::read::download_quality(app);
+    let quality = app.config.options.download_quality();
     let resized = asset.image && quality != "original";
     let endpoint = if resized { "thumbnail" } else { "original" };
     let route = format!("/api/assets/{}/{endpoint}", asset.id);

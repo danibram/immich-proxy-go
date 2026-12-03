@@ -1,6 +1,3 @@
-// Web Worker that hashes files off the main thread so a 200-photo selection
-// never janks the UI. One worker instance serves all files sequentially-ish
-// (requests may interleave at await points; each has its own hasher state).
 import { sha1HexOfBlob } from './sha1';
 
 export interface HashWorkerRequest {

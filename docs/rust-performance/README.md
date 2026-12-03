@@ -1,5 +1,7 @@
 # Rendimiento de Go y Rust en Docker
 
+Registro histórico de la migración. Los comandos y las rutas de este informe corresponden al [checkout v1.20.0](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/). La arquitectura actual se describe en [ADR-013](../adrs/013-rust-backend.md).
+
 El ensayo mide el coste para el proxy de abrir una galería compartida. La decisión para la CX23 depende del tiempo de CPU por visita, la memoria máxima del proceso y la latencia que percibe el lector. La prueba local compara las imágenes que pasaron la matriz funcional. [Informe de paridad](../rust-parity/README.md)
 
 La siguiente medición compara también el Rust optimizado e Immich directo con las conexiones calientes. [Coste añadido por el proxy](optimization.md)
@@ -43,7 +45,7 @@ docker image inspect ipp-parity-go:checkout ipp-parity-rust:checkout >/dev/null
 scripts/perf/gallery.sh "${COMPOSE_PROJECT_NAME}_default" "$IPP_E2E_RUNTIME/seed.env" > gallery-runs.tsv
 ```
 
-[Generador de visitas](../../scripts/perf/gallery.py) · [Límites y contadores del proceso](../../scripts/perf/gallery.sh)
+[Generador de visitas](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/scripts/perf/gallery.py) · [Límites y contadores del proceso](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/scripts/perf/gallery.sh)
 
 ## Ensayo en la CX23
 

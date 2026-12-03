@@ -2,7 +2,6 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
 IMMICH_BASE_URL="${IMMICH_BASE_URL:-http://immich-server:2283}"
@@ -385,9 +384,6 @@ create_one_shared_link() {
   printf -v "${slug_var}" '%s' "${share_slug}"
 }
 
-# INDIVIDUAL (non-album) share with a photo and a video. Immich v3 returns
-# these assets inline with numeric durations, a decode path the album shares
-# never exercise.
 create_individual_shared_link() {
   local out_file="/tmp/shared-link-individual.json"
   local payload
@@ -418,7 +414,6 @@ create_shared_links() {
     '{"allowDownload":true,"allowUpload":true,"showMetadata":true}'
   create_one_shared_link OVERRIDE_OFF_SHARE_KEY OVERRIDE_OFF_SHARE_SLUG "${OVERRIDE_OFF_ALBUM_ID}" "${OVERRIDE_OFF_SHARED_SLUG}" \
     '{"allowDownload":false,"allowUpload":false,"showMetadata":true}'
-  # Same album as override-off; separate link to test metadata flag in isolation.
   create_one_shared_link METADATA_OFF_SHARE_KEY METADATA_OFF_SHARE_SLUG "${OVERRIDE_OFF_ALBUM_ID}" "${METADATA_OFF_SHARED_SLUG}" \
     '{"allowDownload":true,"allowUpload":false,"showMetadata":false}'
   create_one_shared_link PASSWORD_PROTECTED_SHARE_KEY PASSWORD_PROTECTED_SHARE_SLUG "${PASSWORD_PROTECTED_ALBUM_ID}" "${PASSWORD_PROTECTED_SHARED_SLUG}" \

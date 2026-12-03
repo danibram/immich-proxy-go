@@ -129,23 +129,18 @@ test('browser Back steps through viewed images before closing the viewer', async
   await expect(page.getByTestId('asset-viewer')).toBeVisible();
   await expect(page.getByTestId('viewer-count')).toHaveText('1 / 2');
 
-  // Navigating to the second image creates its own history entry.
   await page.keyboard.press('ArrowRight');
   await expect(page.getByTestId('viewer-count')).toHaveText('2 / 2');
   await expect(page).toHaveURL(new RegExp(`#${assetTwo}$`));
 
-  // Back returns to the previously viewed image, not the gallery.
   await page.goBack();
   await expect(page.getByTestId('asset-viewer')).toBeVisible();
   await expect(page.getByTestId('viewer-count')).toHaveText('1 / 2');
   await expect(page).toHaveURL(new RegExp(`#${assetOne}$`));
 
-  // Forward re-enters the later entry.
   await page.goForward();
   await expect(page.getByTestId('viewer-count')).toHaveText('2 / 2');
 
-  // Closing with X after navigating unwinds every image entry in one jump:
-  // viewer closed, gallery visible, no hash residue in the URL.
   await page.getByRole('button', { name: 'Close' }).click();
   await expect(page.getByTestId('asset-viewer')).toBeHidden();
   await expect(page).toHaveURL(/\/share\/demo$/);
@@ -158,7 +153,6 @@ test('grid loads thumbnails, viewer shows an instant poster then the preview', a
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64'
   );
-  // Hold preview responses until released so the poster is observable.
   let releasePreview: () => void = () => {};
   const previewGate = new Promise<void>((resolve) => (releasePreview = resolve));
 
@@ -248,11 +242,9 @@ test('grid loads thumbnails, viewer shows an instant poster then the preview', a
     }
   });
 
-  // Grid tiles request the small webp thumbnail, never preview.
   await expect.poll(() => requested.length).toBeGreaterThan(0);
   expect(requested.every((r) => r.size === 'thumbnail')).toBe(true);
 
-  // Opening the viewer shows the poster instantly while preview is in flight.
   await page.getByTestId('gallery-item').first().click();
   await expect(page.getByTestId('asset-viewer')).toBeVisible();
   if (supportsViewTransitions) {
@@ -288,10 +280,8 @@ test('grid loads thumbnails, viewer shows an instant poster then the preview', a
   await expect(page.getByTestId('viewer-poster')).toBeVisible();
   await expect.poll(() => requested.some((r) => r.size === 'preview')).toBe(true);
 
-  // Once the preview arrives the poster layer is removed.
   releasePreview();
   await expect(page.getByTestId('viewer-poster')).toBeHidden();
-  // Clean first-attempt URLs carry no retry marker (CDN cacheability).
   expect(requested.every((r) => !r.retry)).toBe(true);
 
   await page.getByRole('button', { name: 'Close' }).click();
@@ -354,9 +344,6 @@ test('a failed tile retries once with a retry marker and then recovers', async (
     }
     if (url.pathname.includes('/thumbnail.')) {
       thumbAttempts.push(url.search);
-      // Transient blip: every clean first-attempt URL fails; only the marked
-      // retry succeeds. (Robust against tile remounts during initial layout
-      // measurement, which restart the ladder with a clean URL.)
       if (url.searchParams.has('retry')) {
         await route.fulfill({ contentType: 'image/png', body: png });
       } else {
@@ -370,7 +357,6 @@ test('a failed tile retries once with a retry marker and then recovers', async (
   await page.goto('/share/demo');
   await expect(page.getByTestId('share-gallery')).toBeVisible();
 
-  // The tile ends up loaded despite the failed first attempt(s)...
   const thumb = page.getByTestId('gallery-thumb');
   await expect
     .poll(() => thumb.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0), {
@@ -378,8 +364,6 @@ test('a failed tile retries once with a retry marker and then recovers', async (
     })
     .toBe(true);
 
-  // ...and recovery came through a marked retry URL, while first attempts
-  // stayed clean (CDN cacheability).
   expect(thumbAttempts[0]).not.toContain('retry=1');
   expect(thumbAttempts.some((search) => search.includes('retry=1'))).toBe(true);
   await expect(page.getByTestId('gallery-thumb-broken')).toHaveCount(0);
@@ -429,8 +413,6 @@ test('fast consecutive swipes each advance one image', async ({ page }) => {
   await expect(page.getByTestId('asset-viewer')).toBeVisible();
   await expect(page.getByTestId('viewer-count')).toHaveText('1 / 3');
 
-  // Two rapid drags with no pause for the 350ms slide animation between
-  // them: the second gesture starts while the first step is still animating.
   const stage = page.locator('.vw-stage');
   const box = (await stage.boundingBox())!;
   const cy = box.y + box.height / 2;
@@ -442,7 +424,5 @@ test('fast consecutive swipes each advance one image', async ({ page }) => {
     await page.waitForTimeout(50);
   }
 
-  // Both swipes must land: previously the second overwrote the first's
-  // pending step and killed its fallback timer, advancing only one image.
   await expect(page.getByTestId('viewer-count')).toHaveText('3 / 3');
 });

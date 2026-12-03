@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use crate::model::Album;
+use crate::immich::model::Album;
 use axum::http::{HeaderMap, header};
 
 fn append_meta(head: &mut String, attribute: &str, name: &str, content: &str) {
@@ -78,7 +78,7 @@ fn base_url(public_url: &str, uri: &axum::http::Uri, headers: &HeaderMap) -> Str
 
 pub async fn head(
     app: &crate::App,
-    c: &crate::Credentials,
+    c: &crate::share::Credentials,
     uri: &axum::http::Uri,
     headers: &HeaderMap,
 ) -> String {
@@ -99,7 +99,7 @@ mod tests {
 
     #[test]
     fn album_text_is_escaped_in_both_cards() {
-        let album = crate::model::decode(
+        let album = crate::immich::model::decode(
             json!({"albumName":"A & B","description":"It's \"<winter>\"","assets":[{}]}),
         )
         .unwrap();

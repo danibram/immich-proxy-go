@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{App, Credentials, config::Config, error, upstream::Operation};
+use crate::{App, config::Config, error, immich::Operation, share::Credentials};
 use metadata::{Metadata, Range, header, valid_id};
 use spool::{Key, Spool};
 
@@ -131,13 +131,7 @@ struct Access {
 }
 
 async fn authorize(app: &App, c: &Credentials) -> Result<Access, Response> {
-    let (link, c, _) = app.upstream.load(c).await.map_err(|e| e.response())?;
-    if link.expired() {
-        return Err(error(410, "Shared link has expired"));
-    }
-    if !link.allow_upload {
-        return Err(error(403, "Uploads are not allowed for this shared link"));
-    }
+    let (link, c) = crate::share::Transfer::Upload.authorize(app, c).await?;
     let album = link
         .album
         .filter(|_| link.r#type == "ALBUM")

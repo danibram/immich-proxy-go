@@ -8,7 +8,7 @@ GitHub Pages serves the page, the sample media, and the interactive demo.
 
 See [Publish the project homepage](homepage.md) to update the page or change its hosting.
 
-The published image uses the Rust backend. Build the Go backend with `docker build --target go .`.
+The published amd64 and arm64 images contain the Rust server and the built web gallery. The existing GHCR image name is also used for Rust releases.
 
 ## Docker Deployment
 
@@ -35,20 +35,10 @@ services:
 
 ### Build from Source
 
-```dockerfile
-FROM golang:1.22-alpine AS builder
-WORKDIR /app
-COPY proxy/ ./proxy/
-RUN cd proxy && go build -o /immich-proxy ./cmd/server/
+Run from the repository root. Docker builds the web assets and the Rust binary, then packages them in the same image.
 
-FROM alpine:3.19
-RUN adduser -D appuser
-COPY --from=builder /immich-proxy /app/immich-proxy
-COPY web/dist /app/web/dist
-USER appuser
-EXPOSE 3000
-ENTRYPOINT ["/app/immich-proxy"]
-CMD ["--web-dir", "/app/web/dist"]
+```sh
+docker build -t immich-public-proxy .
 ```
 
 ## Reverse Proxy Configuration

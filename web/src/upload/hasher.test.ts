@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FileHasher } from './hasher';
 
-// jsdom has no Worker, which exercises the inline fallback path — the same
-// code the worker itself runs (sha1HexOfBlob), so the hash math is covered
-// either way. Worker plumbing is covered by the e2e suite in real browsers.
 describe('FileHasher (inline fallback)', () => {
   it('hashes files without Worker support', async () => {
     const hasher = new FileHasher();

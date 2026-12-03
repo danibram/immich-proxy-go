@@ -66,8 +66,6 @@ export async function fetchSharedAlbumContext(
   };
 }
 
-// Album details are embedded in /shared-links/me (the dedicated
-// /albums/{id} endpoint was removed), so asset counts are read from there.
 export async function fetchSharedAlbumAssetCount(
   request: APIRequestContext,
   route: ShareRoute,
@@ -212,7 +210,6 @@ export async function validateSharePassword(
   return res;
 }
 
-/** Isolated API context so password cookies from one test do not leak to the next. */
 export async function withFreshRequest(
   playwright: Playwright,
   fn: (request: APIRequestContext) => Promise<void>

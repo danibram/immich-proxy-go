@@ -18,15 +18,10 @@ test.describe('Public Share Security', () => {
     const publicJson = await publicRes.json();
     expect(publicJson.type).toBe('ALBUM');
 
-    // The /api/albums/{id} endpoint was removed (album data is embedded in
-    // shared-links/me); a private album ID must keep returning 404.
     const privateRes = await page.request.get(`/share/${shareKey()}/api/albums/${privateAlbumId()}`);
     expect(privateRes.status()).toBe(404);
   });
 
-  // A valid share key must not grant access to an asset outside its share.
-  // Immich enforces asset membership; the proxy must surface a uniform 404
-  // across every per-asset endpoint without leaking upstream error phrasing.
   test('a foreign asset id is not reachable through a valid share key', async ({ page }) => {
     const foreign = '11111111-2222-3333-4444-555555555555';
     const endpoints = [
@@ -44,10 +39,6 @@ test.describe('Public Share Security', () => {
     }
   });
 
-  // Sunset pin: the extensionless thumbnail route was removed (the pre-1.7
-  // HTML that emitted it was served no-store, so nothing can still hold those
-  // URLs). Even a REAL in-share asset must 404 on the extensionless form
-  // while the extensioned form keeps working.
   test('extensionless thumbnail route is gone', async ({ page }) => {
     const link = await page.request.get(`/share/${shareKey()}/api/shared-links/me`);
     expect(link.status()).toBe(200);

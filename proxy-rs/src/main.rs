@@ -1,19 +1,14 @@
-mod auth;
 mod config;
 mod download;
-mod media;
 mod middleware;
-mod model;
 mod og;
-mod read;
 mod request_log;
 mod server;
 mod static_files;
-mod timeline;
 mod upload;
-mod upstream;
 
-pub use auth::{Credentials, sign};
+mod immich;
+mod share;
 use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -27,7 +22,7 @@ pub struct AppState {
     pub config: config::Config,
     pub secret: Vec<u8>,
     pub web_dir: PathBuf,
-    pub upstream: upstream::Upstream,
+    pub upstream: immich::Upstream,
     pub uploads: upload::Store,
     pub downloads: download::Jobs,
 }
@@ -42,7 +37,7 @@ impl AppState {
             secret.resize(32, 0);
             rand::rngs::OsRng.try_fill_bytes(&mut secret)?;
         }
-        let upstream = upstream::Upstream::new(&config.immich.url)?;
+        let upstream = immich::Upstream::new(&config.immich.url)?;
         let uploads = upload::Store::new(&config);
         Ok(Arc::new(Self {
             config,
@@ -53,11 +48,6 @@ impl AppState {
             downloads: Default::default(),
         }))
     }
-}
-
-fn expired_at(s: Option<&str>) -> bool {
-    s.and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .is_some_and(|t| t < chrono::Utc::now())
 }
 
 pub fn valid_uuid(id: &str) -> bool {

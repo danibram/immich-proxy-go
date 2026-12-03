@@ -83,7 +83,7 @@ once on page load and re-fetched after uploads complete.
 
 The gallery checks the same URL with `?accessOnly=1` in the background. Rust
 validates the current credentials with Immich and returns only `id` and
-`expiresAt`. Go returns the full link, which includes both fields.
+`expiresAt`.
 
 **Response**: `200 OK`
 ```json
@@ -203,8 +203,7 @@ guard). Password and expiry rules still apply.
   here.
 
 **Caching**: follows the thumbnail cache policy (`share_media_cache_ttl` /
-`protected_media_cache_ttl`). Rust uses `no-store` for covers when both TTLs are zero. Go applies its historical
-`public, max-age=3600` default to password-less covers so unfurl services and CDNs can cache it.
+`protected_media_cache_ttl`). The proxy uses `no-store` for covers when both TTLs are zero.
 Password-protected shares are never publicly cacheable.
 
 ---

@@ -1,20 +1,18 @@
-# Dependencies
 node_modules/
 web/node_modules/
 .pnpm-store/
 
-# Build outputs
 bin/
 web/dist/
 web/.svelte-kit/
 web/playwright-report/
 web/test-results/
 coverage/
-proxy/server
+/proxy/server
+/proxy/.omc/
 e2e/runtime/seed.env
 e2e/runtime/*.log
 
-# Go
 *.exe
 *.exe~
 *.dll
@@ -22,38 +20,30 @@ e2e/runtime/*.log
 *.dylib
 *.test
 *.out
-go.work
 
-# IDE
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
 
-# OS
 .DS_Store
 Thumbs.db
 
-# Environment
 .env
 .env.local
 .env.*.local
 config.local.yaml
 
-# Logs
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Misc
 *.bak
 *.tmp
 .omc/
-proxy/.omc/
 
-# Local design scratch (reference HTML/JSX; not part of the product build)
 docs/design-reference/
 
 proxy-rs/target/

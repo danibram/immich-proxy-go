@@ -44,7 +44,6 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-      target: ${IPP_BACKEND:-rust}
     environment:
       IMMICH_URL: http://immich-server:2283
       IPP_PORT: 3000
@@ -80,8 +79,6 @@ services:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
     restart: unless-stopped
 
-  # Reverse proxy with a 2 MB request-body cap, standing in for Cloudflare's
-  # free 100 MB edge limit, for the chunked-upload case.
   caddy-chunked:
     image: caddy:2.9.1-alpine
     profiles: ["chunked"]

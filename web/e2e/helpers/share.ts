@@ -47,7 +47,6 @@ export async function countLoadedThumbs(page: Page) {
   return page.getByTestId('gallery-thumb').count();
 }
 
-/** Thumbnails inside the scroll viewport that have finished decoding. */
 export async function countVisibleLoadedThumbs(page: Page) {
   return page.evaluate(() => {
     const scroll = document.querySelector('.album-scroll');

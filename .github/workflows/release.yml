@@ -40,13 +40,25 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          target: rust
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ github.ref_name }}
+
+      - name: Check the published binary and web assets
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: |
+          id=$(docker run -d --network none -e IMMICH_URL=http://127.0.0.1:2283 "$IMAGE")
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          for attempt in {1..15}; do
+            if docker exec "$id" wget -qO- http://127.0.0.1:3000/healthcheck | grep -q '"status":"ok"'; then break; fi
+            sleep 1
+          done
+          docker exec "$id" wget -qO- http://127.0.0.1:3000/healthcheck | grep -q '"status":"ok"'
+          docker exec "$id" sh -ec 'set -- /app/web/dist/assets/*.js; wget -qO /tmp/asset "http://127.0.0.1:3000/assets/${1##*/}"; cmp /tmp/asset "$1"'
 
       - name: Record the published digest
         run: echo "${{ steps.build.outputs.digest }}" > "$RUNNER_TEMP/${{ matrix.arch }}"

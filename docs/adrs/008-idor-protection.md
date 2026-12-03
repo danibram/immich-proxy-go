@@ -25,11 +25,7 @@ We still validate:
 - Share link expiration (double-check)
 - Asset not trashed (filter from responses)
 
-```go
-// Note: We trust Immich to validate that this asset belongs to the shared link
-// The share key header ensures Immich only returns assets from the share
-resp, err := h.client.GetThumbnail(assetID, key, password, size)
-```
+Media requests carry the current share credentials to Immich. ZIP jobs also check that the requested assets belong to the share before serving the archive. [Media](../../proxy-rs/src/share/media.rs) · [ZIP authorization](../../proxy-rs/src/download.rs)
 
 ## Consequences
 ### Positive
@@ -39,7 +35,6 @@ resp, err := h.client.GetThumbnail(assetID, key, password, size)
 
 ### Negative
 - Relies on Immich's security for IDOR protection
-- Can't add additional access control beyond what Immich provides
 
 ## Security Note
 This is acceptable because:

@@ -18,16 +18,11 @@ function isLocale(value: string | null | undefined): value is Locale {
   return !!value && (SUPPORTED_LOCALES as readonly string[]).includes(value);
 }
 
-/**
- * Resolve the initial locale: an explicit stored choice (set via the homepage
- * selector) wins; otherwise fall back to the browser's language, then English.
- */
 function detectLocale(): Locale {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (isLocale(stored)) return stored;
   } catch {
-    // localStorage may be unavailable (private mode); fall through.
   }
 
   const candidates = typeof navigator !== 'undefined' ? [navigator.language, ...(navigator.languages ?? [])] : [];
@@ -44,24 +39,17 @@ if (typeof document !== 'undefined') {
   document.documentElement.lang = locale();
 }
 
-/** The current locale (reactive). */
 export { locale };
 
-/**
- * The active message dictionary (reactive). Reading `t()` inside JSX or a
- * memo subscribes to locale changes, so the UI re-renders on switch.
- */
 export function t(): Messages {
   return dictionaries[locale()];
 }
 
-/** Switch locale and persist the choice. Used by the homepage selector. */
 export function setLocale(next: Locale): void {
   setLocaleSignal(next);
   try {
     localStorage.setItem(STORAGE_KEY, next);
   } catch {
-    // Ignore persistence failures (private mode); the in-memory signal still updates.
   }
   if (typeof document !== 'undefined') {
     document.documentElement.lang = next;

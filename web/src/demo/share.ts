@@ -173,7 +173,7 @@ export function createDemoShare(mode: DemoMode, signal: AbortSignal): DemoShare 
         assetId: uploads.get(file.checksum),
       }));
     },
-    async uploadAsset(file, onProgress, checksum) {
+    async uploadAsset(file, { onProgress, checksum } = {}) {
       if (file.size === 0) throw new ApiError(400, 'Empty file');
       if (file.size > maxFileSize) throw new ApiError(413, 'File exceeds the demo limit');
 

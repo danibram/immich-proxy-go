@@ -1,8 +1,3 @@
-// English is the source-of-truth dictionary: its shape defines the Messages
-// type every other locale must satisfy. Values are plain strings, or
-// functions when a string depends on a count or other runtime value (this
-// keeps pluralization and grammar under each language's own control).
-
 export const en = {
   common: {
     today: 'Today',
@@ -210,6 +205,4 @@ export const en = {
   },
 };
 
-// The English dictionary's shape (with widened string/function types) is the
-// contract every other locale must satisfy.
 export type Messages = typeof en;

@@ -12,18 +12,7 @@ When proxying responses from Immich, we need to:
 ## Decision
 Use an **allowlist** approach instead of blocklist:
 
-```go
-allowedHeaders := map[string]bool{
-    "Content-Type":        true,
-    "Content-Length":      true,
-    "Content-Disposition": true,
-    "Content-Encoding":    true,
-    "Content-Range":       true,
-    "Accept-Ranges":       true,
-    "Last-Modified":       true,
-    "Etag":                true,
-}
-```
+The media handler forwards content type, length, disposition, encoding, range, range support, last-modified time and ETag. [Media response headers](../../proxy-rs/src/share/media.rs)
 
 This automatically excludes:
 - Hop-by-hop headers: `Connection`, `Transfer-Encoding`, `Upgrade`, etc.
@@ -31,16 +20,7 @@ This automatically excludes:
 - Internal headers: `X-Immich-Api-Version`
 
 ## Cache Policy
-Share content uses strict no-cache:
-```
-Cache-Control: no-store, no-cache, must-revalidate, private
-Pragma: no-cache
-```
-
-Static frontend assets use appropriate caching:
-- `/assets/*.js`, `/assets/*.css` (hashed): `max-age=31536000, immutable`
-- `index.html`: `no-cache, must-revalidate`
-- Images/favicon: `max-age=86400`
+The proxy sets cache headers according to the response and the permissions on the link. Protected thumbnails can use the browser's private cache. The operator controls the separate public media TTL. [Media cache settings](../specs/config.md) · [API responses](../specs/api.md)
 
 ## Consequences
 ### Positive

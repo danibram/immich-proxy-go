@@ -1,4 +1,3 @@
-/* @refresh reload */
 import { Route, Router } from '@solidjs/router';
 import { render } from 'solid-js/web';
 import '@fontsource/geist-sans/400.css';
@@ -14,6 +13,10 @@ import HomePage from './pages/HomePage';
 import SharePage from './pages/SharePage';
 
 const root = document.getElementById('root');
+
+if (import.meta.hot) {
+  import.meta.hot.accept(() => window.location.reload());
+}
 
 initAnalytics();
 

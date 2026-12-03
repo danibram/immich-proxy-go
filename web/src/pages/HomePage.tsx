@@ -17,8 +17,6 @@ function GitHubIcon() {
 
 const AlbumDemo = lazy(() => import('~/demo/AlbumDemo'));
 
-// Feature/security copy is translated (see i18n dictionaries); the icons stay
-// here and are paired with the translated items by index.
 const FEATURE_ICONS = [
   <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
     <rect x="3" y="4" width="7" height="7" rx="1.5" />

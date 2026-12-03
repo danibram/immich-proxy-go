@@ -13,20 +13,7 @@ Implement a tiered CORS configuration:
 2. **Public URL**: If `proxy.public_url` is set, use that as the single allowed origin
 3. **Reject all** (default): If neither is configured, reject all cross-origin requests
 
-```go
-if len(cfg.Security.AllowedOrigins) > 0 {
-    corsOptions.AllowedOrigins = cfg.Security.AllowedOrigins
-} else if cfg.Proxy.PublicURL != "" {
-    corsOptions.AllowedOrigins = []string{cfg.Proxy.PublicURL}
-} else {
-    // Reject all cross-origin requests
-    corsOptions.AllowOriginFunc = func(r *http.Request, origin string) bool {
-        return false
-    }
-}
-```
-
-A warning is logged if no CORS origins are configured.
+[CORS middleware](../../proxy-rs/src/middleware.rs)
 
 ## Consequences
 ### Positive

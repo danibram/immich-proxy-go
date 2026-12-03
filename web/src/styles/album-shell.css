@@ -51,8 +51,6 @@
   transition: perspective-origin var(--topbar-collapse-transition);
 }
 
-/* The mobile header keeps its layout height as the sticky face gets shorter.
-   The space below the compact face remains clickable. */
 .app-share .album[data-wide='0'] .topbar {
   --topbar-expanded-height: 76px;
   height: var(--topbar-expanded-height);

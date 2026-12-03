@@ -3,12 +3,6 @@ import { shareApiPath, type ShareRoute } from './helpers/api';
 import { isIntegrationE2E, requireEnv, seed } from './helpers/env';
 import { openShareByKey } from './helpers/share';
 
-/**
- * Asset-details endpoint used by the viewer's info sheet. On Immich v3 the
- * album listing carries no EXIF, so the proxy exposes GET /assets/{id} with
- * the same sanitization rules as the listing (GPS always stripped, EXIF
- * removed entirely for metadata-off shares).
- */
 test.describe('Shared asset info', () => {
   test.skip(!isIntegrationE2E(), 'Requires E2E_EXTERNAL_BASE_URL');
 
@@ -35,8 +29,6 @@ test.describe('Shared asset info', () => {
     test.skip(!key, 'METADATA_OFF_SHARE_KEY required');
     const route: ShareRoute = { prefix: 'share', identifier: key };
 
-    // Discover an asset that belongs to this share. Album details (including
-    // assets) are embedded in shared-links/me.
     const link = await request.get(shareApiPath(route, '/shared-links/me'));
     expect(link.status()).toBe(200);
     const linkBody = await link.json();
@@ -49,11 +41,6 @@ test.describe('Shared asset info', () => {
     expect(asset.exifInfo ?? null, 'EXIF must be stripped when metadata is off').toBeNull();
   });
 
-  /**
-   * INDIVIDUAL (non-album) shares: Immich v3 returns these assets inline with
-   * numeric millisecond durations — a decode path album shares never hit
-   * (regression: the whole share 500'd on the duration type).
-   */
   test('INDIVIDUAL share lists inline assets with normalized durations', async ({ request }) => {
     const key = seed.individualKey();
     test.skip(!key, 'INDIVIDUAL_SHARE_KEY required');
@@ -86,7 +73,6 @@ test.describe('Shared asset info', () => {
     await expect(page.getByTestId('asset-viewer')).toBeVisible();
     await page.locator('[data-testid="asset-viewer"] button[aria-label="Info"]').click();
 
-    // Dimensions come from EXIF, which only exists after the lazy fetch.
     await expect(page.locator('.exif-label', { hasText: 'Dimensions' })).toBeVisible({ timeout: 10_000 });
   });
 });

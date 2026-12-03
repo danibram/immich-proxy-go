@@ -13,6 +13,7 @@ export function watchShareAccess(
   link: Pick<SharedLink, 'id' | 'expiresAt'>,
   onDenied: (needsPassword: boolean) => void,
 ) {
+  const client = api;
   let stopped = false;
   let pending: AbortController | undefined;
   let due = Date.now() + nextCheck(link.expiresAt);
@@ -33,7 +34,7 @@ export function watchShareAccess(
     pending = new AbortController();
     const timeout = window.setTimeout(() => pending?.abort(), retryDelay);
     try {
-      const current = await api.checkShareAccess(pending.signal);
+      const current = await client.checkShareAccess(pending.signal);
       if (stopped) return;
       if (current.id !== link.id) {
         onDenied(false);

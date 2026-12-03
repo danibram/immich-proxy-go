@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Shared helpers for E2E shell scripts (seed, assert).
 
-# effective_bool <global_true|false> <link_true|false> -> prints true|false
 effective_bool() {
   if [[ "$1" == "true" && "$2" == "true" ]]; then
     printf 'true'
@@ -10,7 +8,6 @@ effective_bool() {
   fi
 }
 
-# assert-proxy: global gates from scenario env
 e2e_global_download_enabled() {
   [[ "${EXPECT_DOWNLOAD_STATUS:-200}" == "200" ]]
 }
@@ -37,7 +34,19 @@ expected_metadata_visible_for_link() {
   fi
 }
 
-# Build a JSON array of asset IDs for Immich API payloads.
 asset_ids_json() {
   printf '%s\n' "$@" | jq -R . | jq -s .
+}
+
+load_seed_file() {
+  local line key
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    key=${line%%=*}
+    [[ "$line" == *=* && "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || return 1
+    case "$key" in
+      *_SHARE_KEY|*_SHARE_SLUG|*_ASSET_ID|ASSET_ID|*_ASSET_COUNT|*_ALBUM_ID|E2E_SHARE_PASSWORD|E2E_SHARE_PASSWORD_B)
+        printf -v "$key" '%s' "${line#*=}" ;;
+      *) return 1 ;;
+    esac
+  done < "$1"
 }

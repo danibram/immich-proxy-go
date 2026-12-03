@@ -1,5 +1,7 @@
 # Cuánto añade el proxy a Immich
 
+Registro histórico de la migración. Los comandos y las rutas de este informe corresponden al [checkout v1.20.0](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/). La arquitectura actual se describe en [ADR-013](../adrs/013-rust-backend.md).
+
 ## Lecturas individuales
 
 | Mediana de latencia p50, ms | Immich directo | Rust anterior | Rust optimizado |
@@ -23,7 +25,7 @@ Cada backend atendió 2.880 visitas. Rust redujo su CPU por visita en las seis p
 
 ## Qué cambió
 
-Immich v3 entrega las fotos del álbum en columnas. Rust ahora construye cada foto directamente en el tipo que usa la API pública, elimina los campos privados sobre ese tipo y serializa el álbum una vez. Antes construía objetos JSON intermedios por foto. El servidor usa Tokio y reutiliza conexiones con Immich. Las miniaturas y los vídeos se transmiten según llegan los bytes. [Conversión de las columnas](../../proxy-rs/src/model/bucket.rs) · [Filtrado de metadatos](../../proxy-rs/src/model.rs) · [Respuesta del álbum](../../proxy-rs/src/read.rs)
+Immich v3 entrega las fotos del álbum en columnas. Rust ahora construye cada foto directamente en el tipo que usa la API pública, elimina los campos privados sobre ese tipo y serializa el álbum una vez. Antes construía objetos JSON intermedios por foto. El servidor usa Tokio y reutiliza conexiones con Immich. Las miniaturas y los vídeos se transmiten según llegan los bytes. [Conversión de las columnas](https://github.com/danibram/immich-proxy-go/blob/v1.20.0/proxy-rs/src/model/bucket.rs) · [Filtrado de metadatos](https://github.com/danibram/immich-proxy-go/blob/v1.20.0/proxy-rs/src/model.rs) · [Respuesta del álbum](https://github.com/danibram/immich-proxy-go/blob/v1.20.0/proxy-rs/src/read.rs)
 
 El registro de acceso toma prestados los campos de la petición, serializa el JSON en memoria y entrega la línea completa a stderr. En 500 peticiones de salud, el contador Linux de escrituras del proceso pasó de 41.502 a 1.002, incluidas las escrituras HTTP. Compose configura el driver local de Docker con tres archivos de 10 MB por contenedor. Los registros siguen disponibles mediante `docker logs`. [Registro en Rust](../../proxy-rs/src/request_log.rs) · [Serialización con Serde](https://docs.rs/serde_json/latest/serde_json/fn.to_writer.html) · [Rotación en Docker](https://docs.docker.com/engine/logging/drivers/local/)
 

@@ -1,5 +1,7 @@
 # Migración del proxy a Rust
 
+Registro histórico de la migración. Los comandos y las rutas de este informe corresponden al [checkout v1.20.0](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/). La arquitectura actual se describe en [ADR-013](adrs/013-rust-backend.md).
+
 El backend Rust debe poder sustituir al binario Go con la misma web, los mismos enlaces de Immich y la misma configuración. Go seguirá disponible como referencia para las pruebas de contrato y para la comparación de rendimiento en Docker.
 
 ## Referencia

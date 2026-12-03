@@ -5,8 +5,9 @@ Thanks for your interest in contributing to Immich Public Proxy.
 ## Development Setup
 
 1. Install prerequisites:
-   - Go 1.22+
-   - Node.js 22+
+   - Rust 1.91+ with Cargo, rustfmt and Clippy
+   - Python 3.10+ for the HTTP fixtures
+   - Node.js 22
    - npm
    - `just` (optional but recommended)
 2. Install dependencies:
@@ -17,10 +18,13 @@ Thanks for your interest in contributing to Immich Public Proxy.
    ```bash
    just build
    ```
-4. Run tests:
+4. Run the tests and type checks:
    ```bash
    just test
+   just lint
    ```
+
+`just test-coverage` uses the optional `cargo-llvm-cov` subcommand for Rust and Vitest for the web.
 
 ## Branch and PR Workflow
 

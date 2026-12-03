@@ -1,7 +1,3 @@
-// EMA-smoothed throughput estimation for the aggregate progress bar.
-// α ≈ 0.1 keeps the estimate calm: one fast progress burst doesn't swing the
-// ETA around, but a genuinely changed network settles in within ~20 samples.
-
 export const DEFAULT_EMA_ALPHA = 0.1;
 
 export class ThroughputEstimator {
@@ -11,8 +7,6 @@ export class ThroughputEstimator {
 
   constructor(private readonly alpha: number = DEFAULT_EMA_ALPHA) {}
 
-  // Feed the current cumulative byte count. Samples closer than 250ms are
-  // ignored so a flurry of progress events can't produce noisy rates.
   update(totalBytes: number, nowMs: number): void {
     if (this.lastBytes === null || this.lastTimeMs === null) {
       this.lastBytes = totalBytes;
@@ -23,8 +17,6 @@ export class ThroughputEstimator {
     if (dtMs < 250) return;
     const deltaBytes = totalBytes - this.lastBytes;
     if (deltaBytes < 0) {
-      // Cumulative count went backwards (a retry reset a file's progress):
-      // re-baseline instead of producing a negative rate.
       this.lastBytes = totalBytes;
       this.lastTimeMs = nowMs;
       return;
@@ -57,11 +49,8 @@ export type CoarseEta =
   | { unit: 'minutes'; value: number }
   | { unit: 'hours'; value: number };
 
-// Coarse, honest buckets — "~4 min", never "3:47 remaining". Estimates from
-// an EMA are ±30% on real networks; precision would be a lie.
 export function coarseEta(seconds: number): CoarseEta {
   if (seconds < 60) {
-    // Steps of 10s, minimum 10s: "~10 s", "~20 s", …
     return { unit: 'seconds', value: Math.max(10, Math.ceil(seconds / 10) * 10) };
   }
   const minutes = seconds / 60;

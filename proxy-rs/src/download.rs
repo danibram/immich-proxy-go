@@ -7,7 +7,7 @@ mod tests;
 
 pub use jobs::Jobs;
 
-use crate::{App, Credentials, error, json, model, read, valid_uuid};
+use crate::{App, error, immich::model, json, share::Credentials, share::Transfer, valid_uuid};
 use axum::{body::to_bytes, extract::Request, response::Response};
 use serde::Deserialize;
 use serde_json::Value;
@@ -41,23 +41,6 @@ fn requested_ids(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
         .collect()
 }
 
-pub(crate) async fn authorized_link(
-    app: &App,
-    c: &Credentials,
-) -> Result<(model::SharedLink, Credentials), Response> {
-    let (link, creds, _) = app.upstream.load(c).await.map_err(|e| e.response())?;
-    if !app.config.options.allow_download {
-        return Err(error(403, "Downloads are disabled"));
-    }
-    if !link.allow_download {
-        return Err(error(403, "Downloads are disabled for this share"));
-    }
-    if link.expired() {
-        return Err(error(410, "Shared link has expired"));
-    }
-    Ok((link, creds))
-}
-
 struct Selection {
     share_id: String,
     filename: String,
@@ -67,15 +50,17 @@ struct Selection {
 
 impl Selection {
     async fn load(app: &App, c: &Credentials) -> Result<Self, Response> {
-        let (link, credentials) = authorized_link(app, c).await?;
+        let (link, credentials) = Transfer::Download.authorize(app, c).await?;
         let mut album = link.album;
         let members = if link.r#type == "ALBUM" {
             let id = album
                 .as_ref()
                 .map(|a| a.id.as_str())
                 .filter(|id| !id.is_empty())
-                .ok_or_else(|| crate::upstream::ApiError::Internal.response())?;
-            let mut current = read::album(app, &credentials, id)
+                .ok_or_else(|| crate::immich::ApiError::Internal.response())?;
+            let mut current = app
+                .upstream
+                .album(&credentials, id)
                 .await
                 .map_err(|e| e.response())?;
             let members = current.assets.take();

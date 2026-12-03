@@ -25,7 +25,6 @@ import {
 } from './share';
 
 describe('Share Store', () => {
-  // Reset state before each test
   beforeEach(() => {
     setSharedLink(null);
     setSelectedAssets(new Set<string>());
@@ -301,12 +300,11 @@ describe('Share Store', () => {
 
     it('should select all from specific date', () => {
       createRoot((dispose) => {
-        // Select all from Jan 15
         selectAllFromDate('2024-01-15');
 
         expect(isAssetSelected('asset-1')).toBe(true);
         expect(isAssetSelected('asset-2')).toBe(true);
-        expect(isAssetSelected('asset-3')).toBe(false); // Jan 16
+        expect(isAssetSelected('asset-3')).toBe(false);
         expect(selectedCount()).toBe(2);
         dispose();
       });
@@ -314,11 +312,9 @@ describe('Share Store', () => {
 
     it('should deselect all from date if already selected', () => {
       createRoot((dispose) => {
-        // First select all from Jan 15
         selectAllFromDate('2024-01-15');
         expect(selectedCount()).toBe(2);
 
-        // Select again should deselect
         selectAllFromDate('2024-01-15');
         expect(selectedCount()).toBe(0);
         dispose();
@@ -374,9 +370,6 @@ describe('Share Store', () => {
           ],
         }));
 
-        // The detail endpoint reports a different local time (e.g. +2h,
-        // crossing midnight). Merging it must NOT re-group the photo: EXIF
-        // and filename flow in, the day-grouping keys stay put.
         mergeAssetDetails(fixtureAsset({
           id: 'asset-1',
           type: 'IMAGE',

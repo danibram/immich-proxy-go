@@ -12,9 +12,6 @@ export default defineConfig({
   timeout: externalBaseURL ? 90_000 : 15_000,
   use: {
     baseURL: externalBaseURL || 'http://localhost:4173',
-    // Pin the browser locale so specs that assert English UI text are
-    // deterministic regardless of the CI host locale. i18n specs override
-    // this per-context with test.use({ locale }).
     locale: 'en-US',
     trace: 'off',
     screenshot: 'off',
@@ -28,8 +25,6 @@ export default defineConfig({
   webServer: externalBaseURL
     ? undefined
     : {
-        // Serve a FRESH build: a reused preview of a stale dist/ makes specs
-        // silently test old code (cost us a debugging session).
         command: 'npm run build && npm run preview -- --port 4173',
         url: 'http://localhost:4173',
         reuseExistingServer: false,

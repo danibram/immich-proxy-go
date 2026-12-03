@@ -1,4 +1,4 @@
-use crate::Credentials;
+use crate::share::Credentials;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256, digest::CtOutput};
 use std::collections::{HashMap, hash_map::Entry};

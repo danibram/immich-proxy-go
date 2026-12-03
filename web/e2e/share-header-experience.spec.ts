@@ -62,8 +62,6 @@ test('mobile header keeps album context and exposes photo-first actions', async 
   await expect(page.getByRole('button', { name: 'Add photos' })).toBeVisible();
   await expect(page.locator('.fab')).toHaveCount(0);
 
-  // No overflow menu and no standalone download-all: downloads live in
-  // selection mode (select icon -> select all -> download).
   await expect(page.getByLabel('More actions')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Download all' })).toHaveCount(0);
 
@@ -142,7 +140,6 @@ test('mobile album actions receive taps through the sticky header', async ({ pag
 
   const addButton = page.getByRole('button', { name: 'Add photos' });
   await expect(addButton).toBeVisible();
-  // The active face must receive taps through the surrounding header.
   const receives = await addButton.evaluate((el) => {
     const r = el.getBoundingClientRect();
     return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
@@ -200,7 +197,6 @@ test('desktop header stays compact; downloads flow through selection', async ({ 
   await expect(page.getByRole('button', { name: 'Download all' })).toHaveCount(0);
   await expect(page.getByLabel('More actions')).toHaveCount(0);
 
-  // The download path: enter selection, select everything, download appears.
   await page.getByRole('button', { name: 'Select' }).click();
   await page.getByRole('button', { name: 'Select all', exact: true }).click();
   await expect(page.getByRole('button', { name: /Download \(16\)/ })).toBeVisible();

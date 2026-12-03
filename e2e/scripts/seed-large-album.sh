@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Seeds a LARGE shared album (default ~520 assets) used by the virtual-window
-# stress spec (web/e2e/share-virtual-window.spec.ts) and the perf harness.
-# Run after seed-immich.sh:
-#   docker compose -f e2e/docker-compose.e2e.yml run --rm --no-deps \
-#     --entrypoint /bin/bash seed /scripts/seed-large-album.sh
-# Appends LARGE_SHARE_KEY / LARGE_ALBUM_ID / LARGE_ASSET_COUNT to seed.env.
 set -Eeuo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 IMMICH_BASE_URL="${IMMICH_BASE_URL:-http://immich-server:2283}"
 API="${IMMICH_BASE_URL%/}/api"
@@ -24,8 +20,7 @@ TOKEN="$(curl -sS -X POST -H 'Content-Type: application/json' \
 [[ -n "${TOKEN}" ]] || die "Immich admin login failed"
 
 if [[ -f "${RUNTIME_FILE}" ]] && grep -q '^LARGE_SHARE_KEY=' "${RUNTIME_FILE}"; then
-  # shellcheck disable=SC1090
-  source "${RUNTIME_FILE}"
+  load_seed_file "${RUNTIME_FILE}"
   existing="$(curl -sS -H "Authorization: Bearer ${TOKEN}" "${API}/albums/${LARGE_ALBUM_ID}" | jq -r '.assetCount // 0')"
   if [[ "${existing}" -ge "${LARGE_ALBUM_SIZE}" ]]; then
     log "Large album already seeded (${existing} assets), skipping"

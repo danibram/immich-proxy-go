@@ -1,7 +1,8 @@
 # ADR-001: Custom Proxy Implementation in Go
 
 ## Status
-Accepted
+
+The backend choice was superseded by [ADR-013](013-rust-backend.md). The web gallery continues to use SolidJS.
 
 ## Context
 I wanted a secure way to share Immich albums publicly with specific requirements:

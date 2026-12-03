@@ -9,7 +9,7 @@ use super::{
     forward::multipart,
     metadata::{INVALID_CHECKSUM, valid_checksum},
 };
-use crate::{App, Credentials, error, upstream::Operation};
+use crate::{App, error, immich::Operation, share::Credentials};
 
 #[derive(Default, Deserialize)]
 struct File {

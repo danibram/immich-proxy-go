@@ -568,8 +568,6 @@
   color: var(--fg-3);
 }
 
-/* --- upload pipeline: offline banner, aggregate bar, tile grid --- */
-
 .app-share .up-offline {
   display: flex;
   align-items: center;

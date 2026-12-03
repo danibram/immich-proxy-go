@@ -1,7 +1,3 @@
-# Profile: strict
-# Goal: harden public exposure as much as possible.
-# Note: Uploads still depend on Immich shared-link allowUpload.
-
 immich:
   url: "http://immich:2283"
 

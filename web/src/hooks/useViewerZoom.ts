@@ -101,9 +101,6 @@ export function useViewerZoom(options: ViewerZoomOptions) {
     else apply(2.5);
   }
 
-  // Returns true when zoom owns the pointer event. At scale 1 a single
-  // pointer remains available to the carousel; a second pointer promotes the
-  // gesture to pinch and cancels carousel movement.
   function onPointerDown(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'currentTarget'>): boolean {
     if (!options.enabled()) return false;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });

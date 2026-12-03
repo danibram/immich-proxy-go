@@ -40,6 +40,16 @@ pub struct OptionsConfig {
     pub protected_media_cache_ttl: i64,
 }
 
+impl OptionsConfig {
+    pub(crate) fn download_quality(&self) -> &'static str {
+        match self.max_download_quality.as_str() {
+            "preview" => "preview",
+            "fullsize" => "fullsize",
+            _ => "original",
+        }
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub struct SecurityConfig {
     pub rate_limit: i64,
