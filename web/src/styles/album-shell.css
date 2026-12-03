@@ -38,39 +38,88 @@
 }
 
 .app-share .topbar {
+  --topbar-face-height: var(--album-topbar-height);
+  --topbar-depth: calc(var(--topbar-face-height) / 2);
+  --topbar-collapse-transition: 0.26s cubic-bezier(0.25, 0.68, 0.28, 1);
   position: sticky;
   top: 0;
   z-index: 30;
+  height: var(--album-topbar-height);
+  perspective: 700px;
+  perspective-origin: center var(--topbar-depth);
+  pointer-events: none;
+  transition: perspective-origin var(--topbar-collapse-transition);
+}
+
+/* The mobile header keeps its layout height as the sticky face gets shorter.
+   The space below the compact face remains clickable. */
+.app-share .album[data-wide='0'] .topbar {
+  --topbar-expanded-height: 76px;
+  height: var(--topbar-expanded-height);
+}
+
+.app-share .album[data-wide='0'] .topbar[data-collapsed='0'] {
+  --topbar-face-height: var(--topbar-expanded-height);
+}
+
+.app-share .topbar-stage {
+  position: relative;
+  height: var(--topbar-face-height);
+  transform-style: preserve-3d;
+  transform: translateZ(calc(-1 * var(--topbar-depth)));
+  transition:
+    height var(--topbar-collapse-transition),
+    transform var(--topbar-collapse-transition);
+}
+
+.app-share .topbar-cube {
+  position: relative;
+  height: 100%;
+  transform-style: preserve-3d;
+  transform: rotateX(0deg);
+  transition: transform 0.44s cubic-bezier(0.25, 0.68, 0.28, 1);
+}
+
+.app-share .topbar.is-select .topbar-cube {
+  transform: rotateX(90deg);
+}
+
+.app-share .topbar-face {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: var(--album-topbar-height);
   padding: 0 8px 0 16px;
-  background: transparent;
   border-bottom: 1px solid transparent;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
   transition:
-    background 0.28s ease,
-    border-color 0.28s ease,
-    height 0.26s ease;
+    transform var(--topbar-collapse-transition),
+    border-bottom-color var(--topbar-collapse-transition);
 }
 
-/* On mobile while expanded, the topbar is an EMPTY transparent strip (the
-   actions live in the hero row, which sits underneath it spatially). It must
-   not intercept taps: without this, the hero's buttons are unreachable —
-   the '+' did nothing on phones. */
-.app-share .album[data-wide='0'] .topbar[data-collapsed='0']:not(.is-select) {
-  pointer-events: none;
+.app-share .topbar-face:not([inert]) {
+  pointer-events: auto;
 }
 
-.app-share .topbar[data-collapsed='1'],
-.app-share .topbar.is-select {
-  background: var(--bar-bg);
-  backdrop-filter: blur(14px);
+.app-share .topbar-face--album {
+  background: var(--bg);
+  transform: translateZ(var(--topbar-depth));
+}
+
+.app-share .topbar[data-collapsed='1'] .topbar-face--album {
   border-bottom-color: var(--bar-border);
 }
 
-.app-share .album[data-wide='1'] .topbar {
+.app-share .topbar-face--selection {
+  background: var(--surface-2);
+  border-bottom-color: var(--bar-border);
+  transform: rotateX(-90deg) translateZ(var(--topbar-depth));
+}
+
+.app-share .album[data-wide='1'] .topbar-face {
   padding: 0 18px;
   gap: 16px;
 }
@@ -95,6 +144,24 @@
   gap: 7px;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .app-share .topbar {
+    --topbar-collapse-transition: 0s;
+  }
+
+  .app-share .topbar .topbar-stage,
+  .app-share .topbar .topbar-cube,
+  .app-share .topbar.is-select .topbar-cube,
+  .app-share .topbar .topbar-face {
+    transform: none;
+    transition: none;
+  }
+
+  .app-share .topbar-face[inert] {
+    visibility: hidden;
+  }
+}
+
 .app-share .tb-count {
   font-size: 16px;
   font-weight: 600;
@@ -115,6 +182,7 @@
 }
 
 .app-share .tb-title {
+  margin: 0;
   font-family: var(--font-title);
   font-size: 17px;
   font-weight: 600;
@@ -123,10 +191,6 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.app-share .tb-id.small .tb-title {
-  font-size: 14.5px;
 }
 
 .app-share .tb-meta {
@@ -141,22 +205,44 @@
 .app-share .tb-dot {
   width: 3px;
   height: 3px;
+  flex: 0 0 auto;
   border-radius: 999px;
   background: var(--fg-3);
 }
 
-.app-share .topbar[data-wide='0'] .tb-id {
-  transition:
-    opacity 0.26s ease,
-    transform 0.26s ease;
+.app-share .tb-date-range {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.app-share .topbar[data-wide='0'][data-collapsed='0'] .tb-id {
-  opacity: 0;
-  transform: translateY(7px);
-  position: absolute;
-  left: 0;
-  pointer-events: none;
+.app-share .topbar[data-wide='0'] .tb-title {
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  transition: font-size var(--topbar-collapse-transition);
+}
+
+.app-share .topbar[data-wide='0'] .tb-meta {
+  transition:
+    font-size var(--topbar-collapse-transition),
+    margin-top var(--topbar-collapse-transition),
+    gap var(--topbar-collapse-transition),
+    color var(--topbar-collapse-transition);
+}
+
+.app-share .topbar[data-wide='0'][data-collapsed='0'] .tb-title {
+  font-size: 30px;
+}
+
+.app-share .topbar[data-wide='0'][data-collapsed='0'] .tb-meta {
+  gap: 9px;
+  margin-top: 5px;
+  font-size: 13.5px;
+  color: var(--fg-2);
+}
+
+.app-share .topbar[data-wide='0'][data-collapsed='1'] .tb-title {
+  font-size: 14.5px;
 }
 
 .app-share .icon-btn {
@@ -247,52 +333,6 @@
   width: 40px;
   padding: 0;
   justify-content: center;
-}
-
-.app-share .hero {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 6px 16px 12px;
-}
-
-.app-share .hero-text {
-  min-width: 0;
-}
-
-.app-share .hero-title {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.app-share .hero-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--fg-3);
-  white-space: nowrap;
-}
-
-.app-share .hero-meta .dot {
-  width: 3px;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--fg-3);
-}
-
-.app-share .hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
 }
 
 .app-share .hero-select {
@@ -400,72 +440,9 @@
   justify-content: center;
 }
 
-.app-share .hero {
-  padding: 0 16px 10px;
-}
-
-.app-share .album[data-wide='0'] .hero {
-  margin-top: -44px;
-}
-
 .app-share .hero-heading {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
 }
-
-.app-share .hero-title {
-  margin: 0;
-  font-family: var(--font-title);
-  font-weight: 600;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 30px;
-  line-height: 1.08;
-  letter-spacing: -0.02em;
-  color: var(--fg-1);
-}
-
-.app-share .hero-meta {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin-top: 5px;
-  font-size: 13.5px;
-  color: var(--fg-2);
-}
-
-.app-share .hero-meta .dot {
-  width: 3px;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--fg-3);
-}
-
-.app-share .hero-actions {
-  position: relative;
-  z-index: 26;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 12px;
-  min-height: 40px;
-}
-
-
-
-
-.app-share .hero-actions > .action-menu {
-  margin-left: auto;
-}
-
-
-
-
-
-
-

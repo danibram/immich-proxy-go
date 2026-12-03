@@ -175,6 +175,35 @@
   background: var(--accent);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .app-share :is(.grp-sel, .thumb-mark) {
+    animation: selection-mark-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .app-share .grp-sel + .grp-title {
+    animation: selection-date-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+
+@keyframes selection-mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+@keyframes selection-date-in {
+  from {
+    transform: translateX(-32px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-share :is(.gallery-item, .thumb-veil) {
+    transition: none;
+  }
+}
+
 .app-share .gallery-foot {
   text-align: center;
   color: var(--fg-3);
