@@ -5,6 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.21.0] - 2026-12-03
+
+### Gardening
+
+This release makes the repository easier for people and coding agents to work in. A contributor changing a download rule can now find it in `share`, follow it through the ZIP workflow, and run the HTTP contract tests to see what a visitor would receive.
+
+- Rust is the only backend. Local development, CI and Docker now build the same implementation. Anyone who needs to build the retired Go target can use the `v1.20.0` source tag.
+- The backend groups code by responsibility. `share` owns the public view and transfer permissions, `download` owns ZIP jobs, `upload` owns upload sessions, and `immich` handles differences between Immich v2 and v3. The glossary and diagrams explain how the pieces fit together. [Domain glossary](https://github.com/danibram/immich-proxy-go/blob/v1.21.0/CONTEXT.md) · [Architecture guide](https://github.com/danibram/immich-proxy-go/blob/v1.21.0/docs/architecture.md)
+- The gallery uses one description of an upload chunk. Its byte offset and length determine the HTTP range and whether it completes the file. Tests cover the last short chunk and the wait for Immich to acknowledge it.
+- CI compares the public HTTP contract with the released Rust binary, including signed cookies, share permissions, response headers and ZIP contents. The release workflow checks that each native image serves both a health response and a gallery asset before publishing the multi-platform tag.
+
+### Fixes
+
+- A file that exceeds the chunked upload limit can now use a direct upload when it fits the direct limit. Pausing the upload queue during retry backoff also prevents a new file attempt until the visitor resumes.
+- The upload sheet distinguishes sending bytes from waiting for Immich. Finishing the request body now triggers the processing indicator explicitly.
+- Switching albums while a ZIP is being prepared keeps subsequent polls and the download URL on the share that created the job.
+- When the browser cannot create a canvas for a protected image, the viewer now retries the image and can fall back to a smaller preview.
+
 ## [1.20.0] - 2026-12-03
 
 ### Changes
