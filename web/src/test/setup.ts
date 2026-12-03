@@ -32,7 +32,7 @@ Object.defineProperty(window, 'IntersectionObserver', {
 window.scrollTo = vi.fn();
 
 // Mock fetch
-global.fetch = vi.fn();
+globalThis.fetch = vi.fn();
 
 if (!URL.createObjectURL) {
   Object.defineProperty(URL, 'createObjectURL', {

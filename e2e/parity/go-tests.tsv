@@ -1,0 +1,33 @@
+file under proxy/internal	related HTTP cases or scope	Rust source under proxy-rs/src
+config/chunked_upload_test.go	chunks; operator options; invalid YAML values stay in the unit suites	config.rs
+config/media_quality_test.go	download quality; operator options	config.rs
+config/posthog_test.go	landing page HTML; PostHog origin derivation stays in the unit suites	config.rs
+handlers/sanitize_test.go	read compares public DTOs and EXIF fields	read.rs
+handlers/security_test.go	password; ZIP busy; ZIP retry; selected job and cookie invariants	download/tests.rs, read.rs, auth.rs
+handlers/share_auth_test.go	password; cookie exchange	read.rs, auth.rs
+handlers/share_authz_cache_test.go	cache checks retries and cached media authorization	upstream.rs
+handlers/share_download_pipeline_test.go	ZIP retry; ZIP failed; read rejects a selection with a trashed asset	download/tests.rs
+handlers/share_media_test.go	media; password; read; download quality	media.rs
+handlers/share_media_transport_test.go	media checks Range and content; idle timers stay in unit tests	media.rs, upstream.rs
+handlers/share_misc_test.go	router; Go test entry point	server.rs
+handlers/share_og_test.go	shell; media	og.rs, media.rs
+handlers/share_options_test.go	read; operator options	read.rs
+handlers/share_read_test.go	read; password; cache	read.rs, upstream.rs
+handlers/share_upload_check_test.go	transfers checks existing and missing files; probe parallelism stays in unit tests	upload/checks.rs, upload/tests.rs
+handlers/share_upload_chunked_test.go	chunks; operator options; TTL and seal races stay in unit tests	upload/spool.rs, upload/tests.rs
+handlers/share_upload_test.go	transfers checks the forwarded bytes, checksum, and v2/v3 album addition	upload/forward.rs, upload/tests.rs
+handlers/static_posthog_test.go	static and CORS; shell; cache TTL and HTML escaping also have unit tests	static_files.rs
+immich/client_media_test.go	media checks playback bytes; transport timeouts stay in unit tests	upstream.rs
+immich/client_security_test.go	read; password; fixture requires matching key or slug; upstream error bodies stay private	upstream.rs
+immich/errors_test.go	read checks upstream HTTP errors; transport error wrapping stays in unit tests	upstream.rs
+immich/share_token_test.go	password checks the v2 query and v3 token cookie	upstream.rs
+immich/timeline_test.go	read checks v2 inline assets and v3 timeline columns, date offsets and duration	timeline.rs, model.rs
+middleware/csp_test.go	all HTTP comparisons include CSP; PostHog origin choices stay in unit tests	middleware.rs
+middleware/hotlink_test.go	operator options checks an API navigation, a browser fetch and raw embeds	middleware.rs
+middleware/logging_test.go	structured log content stays outside the HTTP comparison	middleware.rs, server.rs
+middleware/ratelimit_test.go	rate limits checks independent counters and unrestricted thumbnails	middleware.rs
+middleware/security_test.go	all HTTP comparisons include CSP, HSTS, permissions and framing headers	middleware.rs
+middleware/sharekey_test.go	password; cookie exchange; all share cases exercise both prefixes	auth.rs
+middleware/validate_test.go	read; routing; unit tests cover the full input grammar	server.rs, main.rs
+sharecookie/cookie_test.go	password; cookie exchange	auth.rs
+upload/session_test.go	chunks checks per-share quota, retries and cleanup; spool internals stay in unit tests	upload/spool.rs, upload/tests.rs

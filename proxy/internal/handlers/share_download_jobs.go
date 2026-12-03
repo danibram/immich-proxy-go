@@ -78,7 +78,12 @@ func (m *DownloadJobManager) Create(total int, filename, shareKey string) *Downl
 func (m *DownloadJobManager) Get(id string) *DownloadJob {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()
-	return m.jobs[id]
+	job := m.jobs[id]
+	if job == nil {
+		return nil
+	}
+	snapshot := *job
+	return &snapshot
 }
 
 func (m *DownloadJobManager) Delete(id string) {
@@ -92,10 +97,10 @@ func (m *DownloadJobManager) Delete(id string) {
 	m.mutex.Unlock()
 }
 
-func (m *DownloadJobManager) UpdateProgress(id string, progress int) {
+func (m *DownloadJobManager) MarkAssetStaged(id string) {
 	m.mutex.Lock()
 	if job, ok := m.jobs[id]; ok {
-		job.Progress = progress
+		job.Progress++
 	}
 	m.mutex.Unlock()
 }

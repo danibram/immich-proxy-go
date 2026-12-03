@@ -1,4 +1,4 @@
-import { createMemo, createSignal } from 'solid-js';
+import { batch, createMemo, createSignal } from 'solid-js';
 import type { Asset, SharedLink } from '~/api/types';
 import { getAssetDateKey } from '~/utils/dateUtils';
 
@@ -81,20 +81,26 @@ export const selectedCount = createMemo(() => {
 
 // Actions
 export function selectAsset(asset: Asset, index: number) {
-  setSelectedAsset(asset);
-  setSelectedAssetIndex(index);
+  batch(() => {
+    setSelectedAsset(asset);
+    setSelectedAssetIndex(index);
+  });
 }
 
 export function closeViewer() {
-  setSelectedAsset(null);
-  setSelectedAssetIndex(-1);
+  batch(() => {
+    setSelectedAsset(null);
+    setSelectedAssetIndex(-1);
+  });
 }
 
-export function setLoadedSharedLink(link: SharedLink) {
-  setSharedLink(link);
-  closeViewer();
-  setSelectedAssets(new Set());
-  setIsSelectionMode(false);
+export function setLoadedSharedLink(link: SharedLink | null) {
+  batch(() => {
+    setSharedLink(link);
+    closeViewer();
+    setSelectedAssets(new Set<string>());
+    setIsSelectionMode(false);
+  });
 }
 
 /**
@@ -178,7 +184,7 @@ export function selectAll() {
 }
 
 export function clearSelection() {
-  setSelectedAssets(new Set());
+  setSelectedAssets(new Set<string>());
 }
 
 export function getSelectedAssets(): Asset[] {

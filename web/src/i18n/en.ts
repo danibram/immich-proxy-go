@@ -11,6 +11,7 @@ export const en = {
   share: {
     documentTitleFallback: 'Shared Album',
     loading: 'Loading album…',
+    accessEnded: 'This album is no longer available to you.',
     unableToLoad: 'Unable to load',
     tryAgain: 'Try again',
     loadFailed: 'Failed to load shared link',
@@ -100,7 +101,11 @@ export const en = {
   },
   downloadProgress: {
     ready: 'Download ready',
-    compressing: 'Compressing files',
+    preparingFiles: 'Preparing files',
+    packaging: 'Assembling ZIP',
+    transferring: 'Downloading ZIP',
+    failed: 'Could not download ZIP',
+    receivedMB: (mb: string) => `${mb} MB received`,
     itemsZip: (n: number) => `${n} ${n === 1 ? 'item' : 'items'} · ZIP`,
     preparing: (done: number, total: number) => `Preparing ${done} / ${total}`,
     starting: 'Starting download…',

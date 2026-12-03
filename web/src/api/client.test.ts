@@ -8,16 +8,16 @@ import {
 } from './client';
 
 describe('ApiClient', () => {
-  let mockFetch: ReturnType<typeof vi.fn>;
+  const mockFetch = vi.fn<typeof fetch>();
 
   beforeEach(() => {
-    mockFetch = vi.fn();
-    global.fetch = mockFetch;
+    vi.stubGlobal('fetch', mockFetch);
     // Reset share key
     api.setShareKey('test-key');
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
 
@@ -28,16 +28,39 @@ describe('ApiClient', () => {
     });
   });
 
+  it('reports ZIP bytes while the response is still open', async () => {
+    let finishDownload = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1, 2));
+        finishDownload = () => {
+          controller.enqueue(Uint8Array.of(3, 4));
+          controller.close();
+        };
+      },
+    });
+    mockFetch.mockResolvedValueOnce(new Response(body, {
+      headers: { 'Content-Length': '4', 'Content-Type': 'application/zip' },
+    }));
+    const onProgress = vi.fn();
+    const download = api.fetchDownload('/album.zip', onProgress);
+    try {
+      await vi.waitFor(() => expect(onProgress).toHaveBeenCalledWith(2, 4), { timeout: 250 });
+    } finally {
+      finishDownload();
+      await download;
+    }
+    expect(onProgress).toHaveBeenLastCalledWith(4, 4);
+    expect((await download).blob.size).toBe(4);
+  });
+
   describe('checkUploads', () => {
     it('posts checksums to /upload-check and returns the results', async () => {
       const results = [
         { name: 'a.jpg', checksum: 'a'.repeat(40), exists: true, assetId: 'asset-1' },
         { name: 'b.jpg', checksum: 'b'.repeat(40), exists: false },
       ];
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ results }),
-      });
+      mockFetch.mockResolvedValueOnce(Response.json({ results }));
 
       const files = [
         { name: 'a.jpg', checksum: 'a'.repeat(40) },
@@ -55,8 +78,24 @@ describe('ApiClient', () => {
     });
 
     it('returns an empty list when the server omits results', async () => {
-      mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({}) });
+      mockFetch.mockResolvedValueOnce(Response.json({}));
       await expect(api.checkUploads([])).resolves.toEqual([]);
+    });
+  });
+
+  describe('checkShareAccess', () => {
+    const signal = new AbortController().signal;
+    it('reads the same access fields from a compact response or a full link', async () => {
+      for (const body of [{ id: 'album', expiresAt: null }, { id: 'album', expiresAt: null, assets: [] }]) {
+        mockFetch.mockResolvedValueOnce(Response.json(body));
+        await expect(api.checkShareAccess(signal)).resolves.toEqual({ id: 'album', expiresAt: null });
+      }
+    });
+
+    it.each([null, {}, { id: '', expiresAt: null }, { id: 'album', expiresAt: false },
+      { id: 'album', expiresAt: 'invalid' }])('rejects malformed access data %#', async body => {
+      mockFetch.mockResolvedValueOnce(Response.json(body));
+      await expect(api.checkShareAccess(signal)).rejects.toThrow('Invalid share access response');
     });
   });
 
@@ -70,10 +109,7 @@ describe('ApiClient', () => {
         album: { id: 'album-123', albumName: 'Test Album' },
       };
 
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => mockLink,
-      });
+      mockFetch.mockResolvedValueOnce(Response.json(mockLink));
 
       const result = await api.getSharedLink();
 
@@ -87,21 +123,13 @@ describe('ApiClient', () => {
     });
 
     it('should throw PasswordRequiredError on 401 with passwordRequired', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        text: async () => JSON.stringify({ passwordRequired: true }),
-      });
+      mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ passwordRequired: true }), { status: 401 }));
 
       await expect(api.getSharedLink()).rejects.toThrow(PasswordRequiredError);
     });
 
     it('should throw ApiError on other errors', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: false,
-        status: 500,
-        text: async () => 'Internal server error',
-      });
+      mockFetch.mockResolvedValueOnce(new Response('Internal server error', { status: 500 }));
 
       await expect(api.getSharedLink()).rejects.toThrow(ApiError);
     });
@@ -109,10 +137,7 @@ describe('ApiClient', () => {
 
   describe('validatePassword', () => {
     it('should validate password successfully', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ valid: true }),
-      });
+      mockFetch.mockResolvedValueOnce(Response.json({ valid: true }));
 
       const result = await api.validatePassword('secret123');
 
@@ -127,11 +152,7 @@ describe('ApiClient', () => {
     });
 
     it('should throw ApiError on invalid password', async () => {
-      mockFetch.mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        text: async () => 'Invalid password',
-      });
+      mockFetch.mockResolvedValueOnce(new Response('Invalid password', { status: 401 }));
 
       await expect(api.validatePassword('wrong')).rejects.toThrow(ApiError);
     });

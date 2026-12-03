@@ -8,6 +8,8 @@ GitHub Pages serves the page, the sample media, and the interactive demo.
 
 See [Publish the project homepage](homepage.md) to update the page or change its hosting.
 
+The published image uses the Rust backend. Build the Go backend with `docker build --target go .`.
+
 ## Docker Deployment
 
 ### Docker Compose
@@ -136,7 +138,9 @@ curl http://localhost:3000/healthcheck
 
 ### Logging
 
-The proxy outputs structured JSON logs:
+The Rust backend writes one JSON record per request to stderr. The example Compose service uses Docker's local logging driver with up to three 10 MB files per container. Read them with `docker logs immich-public-proxy`. Docker rotates the files. [Local logging driver](https://docs.docker.com/engine/logging/drivers/local/).
+
+Example request record:
 
 ```json
 {

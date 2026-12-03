@@ -1,3 +1,4 @@
+import { fixtureAlbum, fixtureAsset, fixtureLink } from '~/test/shareFixtures';
 import { createRoot } from 'solid-js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Asset, SharedLink } from '~/api/types';
@@ -27,7 +28,7 @@ describe('Share Store', () => {
   // Reset state before each test
   beforeEach(() => {
     setSharedLink(null);
-    setSelectedAssets(new Set());
+    setSelectedAssets(new Set<string>());
     setIsSelectionMode(false);
   });
 
@@ -41,21 +42,21 @@ describe('Share Store', () => {
 
     it('should update when setSharedLink is called', () => {
       createRoot((dispose) => {
-        const mockLink: SharedLink = {
+        const mockLink: SharedLink = fixtureLink({
           id: 'link-123',
           key: 'test-key',
           type: 'ALBUM',
           allowDownload: true,
           allowUpload: false,
           showMetadata: true,
-          album: {
+          album: fixtureAlbum({
             id: 'album-123',
             albumName: 'Test Album',
             assets: [],
             assetCount: 0,
-          },
+          }),
           assets: [],
-        };
+        });
 
         setSharedLink(mockLink);
         expect(sharedLink()).toEqual(mockLink);
@@ -65,43 +66,43 @@ describe('Share Store', () => {
 
     it('resets transient viewer and selection state when a loaded link is installed', () => {
       createRoot((dispose) => {
-        const firstAsset = {
+        const firstAsset = fixtureAsset({
           id: 'asset-1',
           type: 'IMAGE',
           originalFileName: 'photo1.jpg',
           fileCreatedAt: '2024-01-15T10:00:00.000Z',
-        } as Asset;
-        const nextLink: SharedLink = {
+        });
+        const nextLink: SharedLink = fixtureLink({
           id: 'link-456',
           key: 'next-key',
           type: 'ALBUM',
           allowDownload: true,
           allowUpload: false,
           showMetadata: true,
-          album: {
+          album: fixtureAlbum({
             id: 'album-456',
             albumName: 'Next Album',
             assets: [],
             assetCount: 0,
-          },
+          }),
           assets: [],
-        };
+        });
 
-        setSharedLink({
+        setSharedLink(fixtureLink({
           id: 'link-123',
           key: 'test-key',
           type: 'ALBUM',
           allowDownload: true,
           allowUpload: false,
           showMetadata: true,
-          album: {
+          album: fixtureAlbum({
             id: 'album-123',
             albumName: 'Test Album',
             assets: [firstAsset],
             assetCount: 1,
-          },
+          }),
           assets: [],
-        });
+        }));
         selectAsset(firstAsset, 0);
         toggleAssetSelection(firstAsset.id);
 
@@ -127,25 +128,25 @@ describe('Share Store', () => {
     it('should return assets from album for ALBUM type', () => {
       createRoot((dispose) => {
         const mockAssets: Asset[] = [
-          { id: 'asset-1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15' },
-          { id: 'asset-2', type: 'VIDEO', originalFileName: 'video1.mp4', fileCreatedAt: '2024-01-15' },
+          fixtureAsset({ id: 'asset-1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15' }),
+          fixtureAsset({ id: 'asset-2', type: 'VIDEO', originalFileName: 'video1.mp4', fileCreatedAt: '2024-01-15' }),
         ];
 
-        setSharedLink({
+        setSharedLink(fixtureLink({
           id: 'link-123',
           key: 'test-key',
           type: 'ALBUM',
           allowDownload: true,
           allowUpload: false,
           showMetadata: true,
-          album: {
+          album: fixtureAlbum({
             id: 'album-123',
             albumName: 'Test Album',
             assets: mockAssets,
             assetCount: 2,
-          },
+          }),
           assets: [],
-        });
+        }));
 
         expect(assets()).toEqual(mockAssets);
         expect(assets().length).toBe(2);
@@ -156,10 +157,10 @@ describe('Share Store', () => {
     it('should return assets from shared link for INDIVIDUAL type', () => {
       createRoot((dispose) => {
         const mockAssets: Asset[] = [
-          { id: 'asset-1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15' },
+          fixtureAsset({ id: 'asset-1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15' }),
         ];
 
-        setSharedLink({
+        setSharedLink(fixtureLink({
           id: 'link-123',
           key: 'test-key',
           type: 'INDIVIDUAL',
@@ -167,7 +168,7 @@ describe('Share Store', () => {
           allowUpload: false,
           showMetadata: true,
           assets: mockAssets,
-        });
+        }));
 
         expect(assets()).toEqual(mockAssets);
         dispose();
@@ -185,21 +186,21 @@ describe('Share Store', () => {
 
     it('should return album name for ALBUM type', () => {
       createRoot((dispose) => {
-        setSharedLink({
+        setSharedLink(fixtureLink({
           id: 'link-123',
           key: 'test-key',
           type: 'ALBUM',
           allowDownload: true,
           allowUpload: false,
           showMetadata: true,
-          album: {
+          album: fixtureAlbum({
             id: 'album-123',
             albumName: 'My Vacation Photos',
             assets: [],
             assetCount: 0,
-          },
+          }),
           assets: [],
-        });
+        }));
 
         expect(albumName()).toBe('My Vacation Photos');
         dispose();
@@ -208,7 +209,7 @@ describe('Share Store', () => {
 
     it('should return "Shared Album" for non-album types', () => {
       createRoot((dispose) => {
-        setSharedLink({
+        setSharedLink(fixtureLink({
           id: 'link-123',
           key: 'test-key',
           type: 'INDIVIDUAL',
@@ -216,7 +217,7 @@ describe('Share Store', () => {
           allowUpload: false,
           showMetadata: true,
           assets: [],
-        });
+        }));
 
         expect(albumName()).toBe('Shared Album');
         dispose();
@@ -226,27 +227,27 @@ describe('Share Store', () => {
 
   describe('selection functionality', () => {
     const mockAssets: Asset[] = [
-      { id: 'asset-1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00.000Z' },
-      { id: 'asset-2', type: 'IMAGE', originalFileName: 'photo2.jpg', fileCreatedAt: '2024-01-15T11:00:00.000Z' },
-      { id: 'asset-3', type: 'IMAGE', originalFileName: 'photo3.jpg', fileCreatedAt: '2024-01-16T10:00:00.000Z' },
+      fixtureAsset({ id: 'asset-1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00.000Z' }),
+      fixtureAsset({ id: 'asset-2', type: 'IMAGE', originalFileName: 'photo2.jpg', fileCreatedAt: '2024-01-15T11:00:00.000Z' }),
+      fixtureAsset({ id: 'asset-3', type: 'IMAGE', originalFileName: 'photo3.jpg', fileCreatedAt: '2024-01-16T10:00:00.000Z' }),
     ];
 
     beforeEach(() => {
-      setSharedLink({
+      setSharedLink(fixtureLink({
         id: 'link-123',
         key: 'test-key',
         type: 'ALBUM',
         allowDownload: true,
         allowUpload: false,
         showMetadata: true,
-        album: {
+        album: fixtureAlbum({
           id: 'album-123',
           albumName: 'Test Album',
           assets: mockAssets,
           assetCount: 3,
-        },
+        }),
         assets: [],
-      });
+      }));
     });
 
     it('should toggle asset selection', () => {
@@ -354,7 +355,7 @@ describe('Share Store', () => {
   describe('mergeAssetDetails', () => {
     it('keeps the timeline grouping keys authoritative', () => {
       createRoot((dispose) => {
-        setSharedLink({
+        setSharedLink(fixtureLink({
           id: 'link-1',
           key: 'k',
           type: 'INDIVIDUAL',
@@ -362,34 +363,34 @@ describe('Share Store', () => {
           allowUpload: false,
           showMetadata: true,
           assets: [
-            {
+            fixtureAsset({
               id: 'asset-1',
               type: 'IMAGE',
               originalFileName: '',
               localDateTime: '2026-07-08T23:30:53.454Z',
               fileCreatedAt: '2026-07-08T23:30:53.454Z',
               ratio: 1.333,
-            } as never,
+            }),
           ],
-        } as never);
+        }));
 
         // The detail endpoint reports a different local time (e.g. +2h,
         // crossing midnight). Merging it must NOT re-group the photo: EXIF
         // and filename flow in, the day-grouping keys stay put.
-        mergeAssetDetails({
+        mergeAssetDetails(fixtureAsset({
           id: 'asset-1',
           type: 'IMAGE',
           originalFileName: '20260709_013053.heic',
           localDateTime: '2026-07-09T01:30:53.454Z',
           fileCreatedAt: '2026-07-09T01:30:53.454Z',
           exifInfo: { make: 'samsung' },
-        } as never);
+        }));
 
-        const merged = (sharedLink()!.assets ?? [])[0] as never as Record<string, unknown>;
-        expect(merged.originalFileName).toBe('20260709_013053.heic');
-        expect((merged.exifInfo as Record<string, unknown>).make).toBe('samsung');
-        expect(merged.localDateTime).toBe('2026-07-08T23:30:53.454Z');
-        expect(merged.fileCreatedAt).toBe('2026-07-08T23:30:53.454Z');
+        const merged = sharedLink()?.assets[0];
+        expect(merged?.originalFileName).toBe('20260709_013053.heic');
+        expect(merged?.exifInfo?.make).toBe('samsung');
+        expect(merged?.localDateTime).toBe('2026-07-08T23:30:53.454Z');
+        expect(merged?.fileCreatedAt).toBe('2026-07-08T23:30:53.454Z');
         dispose();
       });
     });

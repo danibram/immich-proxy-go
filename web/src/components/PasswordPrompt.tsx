@@ -1,5 +1,5 @@
 import { Eye, EyeOff, Lock } from 'lucide-solid';
-import { createSignal } from 'solid-js';
+import { createSignal, onCleanup } from 'solid-js';
 import { api } from '~/api/client';
 import { useDemoShare, useShareCapture } from '~/demo/context';
 import { t } from '~/i18n';
@@ -17,6 +17,9 @@ export default function PasswordPrompt(props: Props) {
   const [isValidating, setIsValidating] = createSignal(false);
   const [errorMessage, setErrorMessage] = createSignal('');
 
+  const lifetime = new AbortController();
+  onCleanup(() => lifetime.abort());
+
   async function handleSubmit(e: Event) {
     e.preventDefault();
 
@@ -29,11 +32,13 @@ export default function PasswordPrompt(props: Props) {
     setErrorMessage('');
 
     try {
-      await (demo ?? api).validatePassword(password());
+      await (demo ?? api).validatePassword(password(), lifetime.signal);
+      if (lifetime.signal.aborted) return;
       captureEvent('share_password_unlock', { success: true });
       setPasswordRequired(false);
       props.onSuccess();
     } catch (err) {
+      if (lifetime.signal.aborted) return;
       const invalidPassword = err instanceof Error && err.message.includes('401');
       captureEvent('share_password_unlock', { success: false, invalid_password: invalidPassword });
       if (invalidPassword) {

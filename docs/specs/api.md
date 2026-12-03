@@ -81,6 +81,10 @@ the Immich link's flags with its own config: `allowDownload`, `showMetadata`,
 with per-asset aspect ratios that drive the virtual timeline layout. Called
 once on page load and re-fetched after uploads complete.
 
+The gallery checks the same URL with `?accessOnly=1` in the background. Rust
+validates the current credentials with Immich and returns only `id` and
+`expiresAt`. Go returns the full link, which includes both fields.
+
 **Response**: `200 OK`
 ```json
 {
@@ -199,9 +203,8 @@ guard). Password and expiry rules still apply.
   here.
 
 **Caching**: follows the thumbnail cache policy (`share_media_cache_ttl` /
-`protected_media_cache_ttl`). For the cover resolution of a PASSWORD-LESS
-share with no TTL configured, the historical og-cover default of
-`public, max-age=3600` applies so unfurl services and CDNs can cache it.
+`protected_media_cache_ttl`). Rust uses `no-store` for covers when both TTLs are zero. Go applies its historical
+`public, max-age=3600` default to password-less covers so unfurl services and CDNs can cache it.
 Password-protected shares are never publicly cacheable.
 
 ---
@@ -289,6 +292,10 @@ Content-Type: application/json
 ```
 GET /share/{key}/api/download/jobs/{jobId}
 ```
+
+In Rust, both job endpoints check the current link, permission to download
+and membership of every selected asset. Removing a photo from the album
+prevents retrieval of a ZIP that already contains it.
 
 **Response**: `200 OK`
 ```json

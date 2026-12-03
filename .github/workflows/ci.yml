@@ -25,6 +25,23 @@ jobs:
       - name: Test
         run: go test ./... -v
 
+  test-rust:
+    name: Backend (Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: proxy/go.mod
+          cache-dependency-path: proxy/go.sum
+      - run: cargo test --manifest-path proxy-rs/Cargo.toml --locked
+      - name: Compare both HTTP servers with local Immich fixtures
+        run: |
+          python3 e2e/parity/inventory.py
+          (cd proxy && go build -o "$RUNNER_TEMP/immich-go" ./cmd/server)
+          cargo build --manifest-path proxy-rs/Cargo.toml --locked
+          python3 e2e/parity/run.py --go "$RUNNER_TEMP/immich-go" --rust proxy-rs/target/debug/immich-public-proxy
+
   test-frontend:
     name: Frontend (Node)
     runs-on: ubuntu-latest
@@ -44,6 +61,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check TypeScript
+        run: npm run typecheck
 
       - name: Build
         run: npm run build

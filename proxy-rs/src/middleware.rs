@@ -1,0 +1,451 @@
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use axum::{
+    extract::{ConnectInfo, Request},
+    http::{HeaderMap, HeaderValue, Method, header},
+};
+
+pub fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+}
+
+pub fn client_ip(req: &Request, trust_proxy_headers: bool) -> String {
+    if trust_proxy_headers {
+        for name in ["x-forwarded-for", "x-real-ip"] {
+            let value = header_str(req.headers(), name);
+            if !value.is_empty() {
+                return value
+                    .split(',')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+            }
+        }
+    }
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|addr| addr.0.ip().to_string())
+        .unwrap_or_default()
+}
+
+pub struct RateLimiter {
+    limit: i64,
+    state: Mutex<Visitors>,
+}
+
+struct Visitors {
+    counts: HashMap<String, (Instant, i64)>,
+    last_cleanup: Instant,
+}
+
+impl RateLimiter {
+    pub fn new(limit: i64) -> Self {
+        Self {
+            limit,
+            state: Mutex::new(Visitors {
+                counts: HashMap::new(),
+                last_cleanup: Instant::now(),
+            }),
+        }
+    }
+
+    pub fn allow(&self, ip: String) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let window = Duration::from_secs(60);
+        if now.duration_since(state.last_cleanup) >= window * 2 {
+            state
+                .counts
+                .retain(|_, (start, _)| now.duration_since(*start) <= window * 2);
+            state.last_cleanup = now;
+        }
+        let (start, count) = state.counts.entry(ip).or_insert((now, 0));
+        if now.duration_since(*start) >= window {
+            *start = now;
+            *count = 0;
+        }
+        if *count >= self.limit {
+            return false;
+        }
+        *count += 1;
+        true
+    }
+}
+
+pub fn hotlink_error(headers: &HeaderMap, public_url: &str) -> Option<&'static str> {
+    let dest = header_str(headers, "sec-fetch-dest");
+    if !dest.is_empty() {
+        let site = header_str(headers, "sec-fetch-site");
+        if !matches!(dest, "image" | "video" | "audio" | "empty") || matches!(site, "" | "none") {
+            return Some("Direct access not allowed");
+        }
+        return (!matches!(site, "same-origin" | "same-site" | "cross-site"))
+            .then_some("Invalid request context");
+    }
+    let referer = header_str(headers, "referer");
+    if referer.is_empty() {
+        return Some("Direct access not allowed");
+    }
+    let host = public_url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    if host.is_empty() {
+        return Some("Cannot validate request origin");
+    }
+    let matches = referer.parse::<axum::http::Uri>().ok().is_some_and(|uri| {
+        uri.authority()
+            .is_some_and(|value| value.as_str().eq_ignore_ascii_case(host))
+    });
+    (!matches).then_some("Hotlinking not allowed")
+}
+
+pub fn share_headers(headers: &mut HeaderMap) {
+    headers.insert(
+        "x-robots-tag",
+        HeaderValue::from_static("noindex, nofollow"),
+    );
+    let cache = headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static(
+            "no-cache, no-store, must-revalidate, max-age=0",
+        ));
+    if cache
+        .as_bytes()
+        .split(|b| *b == b',')
+        .any(|value| value.trim_ascii() == b"no-store")
+    {
+        headers
+            .entry(header::PRAGMA)
+            .or_insert(HeaderValue::from_static("no-cache"));
+        headers
+            .entry(header::EXPIRES)
+            .or_insert(HeaderValue::from_static("0"));
+    }
+}
+
+pub fn preflight(req: &Request) -> bool {
+    req.method() == Method::OPTIONS
+        && req.headers().contains_key(header::ORIGIN)
+        && !header_str(req.headers(), "access-control-request-method").is_empty()
+}
+
+pub fn cors(req: &Request, origins: &[String], public_url: &str) -> HeaderMap {
+    let mut result = HeaderMap::new();
+    result.append(header::VARY, HeaderValue::from_static("Origin"));
+    let preflight = preflight(req);
+    let method = if preflight {
+        result.append(
+            header::VARY,
+            HeaderValue::from_static("Access-Control-Request-Method"),
+        );
+        result.append(
+            header::VARY,
+            HeaderValue::from_static("Access-Control-Request-Headers"),
+        );
+        header_str(req.headers(), "access-control-request-method")
+    } else {
+        req.method().as_str()
+    };
+    let method = method.to_ascii_uppercase();
+    if !matches!(
+        method.as_str(),
+        "GET" | "POST" | "PUT" | "DELETE" | "OPTIONS"
+    ) {
+        return result;
+    }
+    let Some(origin) = req.headers().get(header::ORIGIN) else {
+        return result;
+    };
+    let origin_text = origin.to_str().unwrap_or_default().to_ascii_lowercase();
+    let allowed = |pattern: &str| {
+        let pattern = pattern.to_ascii_lowercase();
+        if let Some((prefix, suffix)) = pattern.split_once('*') {
+            origin_text.len() >= prefix.len() + suffix.len()
+                && origin_text.starts_with(prefix)
+                && origin_text.ends_with(suffix)
+        } else {
+            pattern == origin_text
+        }
+    };
+    let (matches, wildcard) = if origins.is_empty() {
+        (
+            !public_url.is_empty() && allowed(public_url),
+            public_url == "*",
+        )
+    } else {
+        (
+            origins.iter().any(|o| allowed(o)),
+            origins.iter().any(|o| o == "*"),
+        )
+    };
+    if !matches {
+        return result;
+    }
+    if preflight {
+        let mut names = Vec::new();
+        const ALLOWED: &[&str] = &[
+            "Accept",
+            "Authorization",
+            "Content-Type",
+            "X-Immich-Share-Key",
+            "X-Immich-Share-Password",
+            "Origin",
+        ];
+        for name in header_str(req.headers(), "access-control-request-headers")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let Some(name) = ALLOWED.iter().find(|h| h.eq_ignore_ascii_case(name)) else {
+                return result;
+            };
+            names.push(*name);
+        }
+        if !names.is_empty() {
+            result.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                names.join(", ").parse().unwrap(),
+            );
+        }
+        result.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            method.parse().unwrap(),
+        );
+        result.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("300"),
+        );
+    } else {
+        result.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("Content-Length, Content-Type"),
+        );
+    }
+    result.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        if wildcard {
+            HeaderValue::from_static("*")
+        } else {
+            origin.clone()
+        },
+    );
+    result.insert(
+        header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+        HeaderValue::from_static("true"),
+    );
+    result
+}
+
+pub fn security_headers(cfg: &crate::config::Config) -> HeaderMap {
+    let posthog = &cfg.analytics.posthog;
+    let (mut script, mut connect, mut images) = (
+        "'self'".to_string(),
+        "'self'".to_string(),
+        "'self' data: blob:".to_string(),
+    );
+    if posthog.active() {
+        let (api, assets) = posthog.origins();
+        script = format!("'self' {api} {assets} 'unsafe-inline'");
+        connect = format!("'self' {api} {assets}");
+        images = format!("'self' data: blob: {api} {assets}");
+    }
+    let csp = format!(
+        "default-src 'self'; script-src {script}; style-src 'self' 'unsafe-inline'; img-src {images}; media-src 'self' blob:; font-src 'self'; connect-src {connect}; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    );
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("x-xss-protection", "1; mode=block"),
+        ("referrer-policy", "strict-origin-when-cross-origin"),
+        (
+            "permissions-policy",
+            "geolocation=(), microphone=(), camera=()",
+        ),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        csp.parse().expect("valid origin in CSP"),
+    );
+    if cfg.security.enable_hsts {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
+    headers
+}
+
+pub fn redact_query(raw: &str) -> String {
+    if raw.contains(';')
+        || raw.as_bytes().iter().enumerate().any(|(i, b)| {
+            *b == b'%'
+                && !raw
+                    .as_bytes()
+                    .get(i + 1..i + 3)
+                    .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
+        })
+    {
+        return "[unparseable]".to_owned();
+    }
+    let mut safe = url::form_urlencoded::Serializer::new(String::new());
+    for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
+        let sensitive = matches!(
+            name.to_ascii_lowercase().as_str(),
+            "password" | "key" | "slug" | "api_key" | "apikey" | "token"
+        );
+        safe.append_pair(
+            &name,
+            if sensitive {
+                "[REDACTED]"
+            } else {
+                value.as_ref()
+            },
+        );
+    }
+    safe.finish()
+}
+
+fn compressible(headers: &HeaderMap) -> bool {
+    !headers.contains_key(header::CONTENT_ENCODING)
+        && matches!(
+            header_str(headers, "content-type")
+                .split(';')
+                .next()
+                .unwrap_or_default(),
+            "text/html"
+                | "text/css"
+                | "text/plain"
+                | "text/javascript"
+                | "application/javascript"
+                | "application/x-javascript"
+                | "application/json"
+                | "application/atom+xml"
+                | "application/rss+xml"
+                | "application/xml"
+                | "text/xml"
+                | "image/svg+xml"
+        )
+}
+
+pub async fn compress(
+    mut response: axum::response::Response,
+    accept: &str,
+) -> axum::response::Response {
+    use async_compression::{
+        Level,
+        tokio::bufread::{DeflateEncoder, GzipEncoder},
+    };
+    use axum::body::{Body, HttpBody};
+    use futures_util::TryStreamExt;
+    use std::{io, pin::Pin};
+    use tokio::io::{AsyncRead, AsyncReadExt};
+    use tokio_util::io::{ReaderStream, StreamReader};
+
+    let Some(encoding) = ["gzip", "deflate"]
+        .into_iter()
+        .find(|name| accept.contains(name))
+    else {
+        return response;
+    };
+    if !compressible(response.headers()) {
+        return response;
+    }
+    let body = std::mem::replace(response.body_mut(), Body::empty());
+    let len = body.size_hint().exact().or_else(|| {
+        header_str(response.headers(), "content-length")
+            .parse()
+            .ok()
+    });
+    let input = StreamReader::new(body.into_data_stream().map_err(io::Error::other));
+    let level = Level::Precise(5);
+    let mut encoded: Pin<Box<dyn AsyncRead + Send>> = match encoding {
+        "gzip" => Box::pin(GzipEncoder::with_quality(input, level)),
+        _ => Box::pin(DeflateEncoder::with_quality(input, level)),
+    };
+    response
+        .headers_mut()
+        .insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+    response
+        .headers_mut()
+        .append(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    response.headers_mut().remove(header::CONTENT_LENGTH);
+    const BUFFER: u64 = 2048;
+    if len.is_some_and(|l| l <= BUFFER) {
+        let mut bytes = Vec::new();
+        if (&mut encoded)
+            .take(BUFFER + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .is_err()
+        {
+            return crate::error(500, "Failed to read response");
+        }
+        if bytes.len() as u64 <= BUFFER {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, bytes.len().into());
+            *response.body_mut() = Body::from(bytes);
+            return response;
+        }
+        encoded = Box::pin(io::Cursor::new(bytes).chain(encoded));
+    }
+    *response.body_mut() = Body::from_stream(ReaderStream::new(encoded));
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_compression::tokio::bufread::{DeflateDecoder, GzipDecoder};
+    use axum::{body::to_bytes, response::IntoResponse};
+    use tokio::io::{AsyncRead, AsyncReadExt};
+
+    #[tokio::test]
+    async fn gzip_and_raw_deflate_decode_the_complete_response() {
+        for size in [16, 8192] {
+            for (accept, expected) in [("deflate, gzip", "gzip"), ("deflate", "deflate")] {
+                let plain = "x".repeat(size);
+                let response = compress(plain.clone().into_response(), accept).await;
+                assert_eq!(response.headers()[header::CONTENT_ENCODING], expected);
+                assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+                let len = response.headers().get(header::CONTENT_LENGTH).cloned();
+                let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+                if size == 16 {
+                    assert_eq!(len.unwrap().to_str().unwrap(), bytes.len().to_string());
+                }
+                let mut decoder: std::pin::Pin<Box<dyn AsyncRead>> = match expected {
+                    "gzip" => Box::pin(GzipDecoder::new(bytes.as_ref())),
+                    _ => Box::pin(DeflateDecoder::new(bytes.as_ref())),
+                };
+                let mut decoded = String::new();
+                decoder.read_to_string(&mut decoded).await.unwrap();
+                assert_eq!(decoded, plain);
+            }
+        }
+    }
+
+    #[test]
+    fn logs_omit_query_secrets_and_malformed_queries() {
+        assert_eq!(
+            redact_query("size=preview&KEY=secret"),
+            "size=preview&KEY=%5BREDACTED%5D"
+        );
+        assert_eq!(redact_query("value=x;password=secret"), "[unparseable]");
+        assert_eq!(redact_query("token%=secret"), "[unparseable]");
+    }
+}

@@ -55,11 +55,26 @@ describe('PasswordPrompt Component', () => {
       fireEvent.click(screen.getByRole('button', { name: /unlock/i }));
 
       await waitFor(() => {
-        expect(mockValidate).toHaveBeenCalledWith('secret123');
+        expect(mockValidate).toHaveBeenCalledWith('secret123', expect.any(AbortSignal));
       });
 
       dispose();
     });
+  });
+
+  it('ignores a successful response after the password form unmounts', async () => {
+    const pending = Promise.withResolvers<boolean>();
+    const validate = vi.mocked(api.validatePassword).mockReturnValueOnce(pending.promise);
+    const onSuccess = vi.fn();
+    const form = render(() => <PasswordPrompt onSuccess={onSuccess} />);
+    fireEvent.input(screen.getByPlaceholderText('Enter password'), { target: { value: 'secret' } });
+    fireEvent.click(screen.getByRole('button', { name: /unlock/i }));
+    const signal = validate.mock.lastCall?.[1];
+    form.unmount();
+    expect(signal?.aborted).toBe(true);
+    pending.resolve(true);
+    await pending.promise;
+    expect(onSuccess).not.toHaveBeenCalled();
   });
 
   it('calls onSuccess when password is valid', async () => {

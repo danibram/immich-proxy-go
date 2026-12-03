@@ -43,13 +43,11 @@ async function viewportFill(page: Page): Promise<ViewportFill> {
 
 /** Every tile inside the viewport must finish loading within 2s of settle. */
 async function expectViewportFilled(page: Page, label: string) {
-  await expect
-    .poll(async () => viewportFill(page), {
-      timeout: 2_000,
-      message: `viewport should fully load after ${label}`,
-    })
-    .toMatchObject({ blank: 0 });
-  expect((await viewportFill(page)).visible).toBeGreaterThan(0);
+  await expect(async () => {
+    const { visible, blank } = await viewportFill(page);
+    expect(visible, label).toBeGreaterThan(0);
+    expect(blank, label).toBe(0);
+  }).toPass({ timeout: 2_000 });
 }
 
 async function scrubberTrack(page: Page) {

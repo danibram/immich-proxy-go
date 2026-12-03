@@ -1,0 +1,257 @@
+edge	scenario	spec	test	go	rust
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:108:3	Share password security › unlocking protected slug does not require password on public slug UI	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:117:3	Share password security › fresh browser context requires password again	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:131:3	Share password security › navigating from public share to protected share does not leak previous album	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:140:3	Share password security › album A password does not unlock album B via API	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:151:3	Share password security › unlocking album A does not unlock album B in the UI	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:160:3	Share password security › album B unlocks only with its own password	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:172:3	Share password security › basic routes do not return server errors	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:26:3	Share password security › protected slug shows password gate in the UI	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:31:3	Share password security › API rejects protected share without credentials	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:40:3	Share password security › API rejects protected share with wrong password header	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:51:3	Share password security › wrong password keeps the album locked	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:64:3	Share password security › correct password unlocks gallery and thumbnails	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:74:3	Share password security › stale password header on public slug still loads	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:85:3	Share password security › stale password header on protected slug does not bypass auth	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-password-security.spec.ts:96:3	Share password security › password cookie is scoped to the protected slug path	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › default share UI matches API capabilities	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › metadata-off share hides info panel in viewer	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-off share hides download and upload	pass	pass
+caddy	downloads-off-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-on share UI matches API capabilities	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:108:3	Share password security › unlocking protected slug does not require password on public slug UI	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:117:3	Share password security › fresh browser context requires password again	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:131:3	Share password security › navigating from public share to protected share does not leak previous album	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:140:3	Share password security › album A password does not unlock album B via API	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:151:3	Share password security › unlocking album A does not unlock album B in the UI	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:160:3	Share password security › album B unlocks only with its own password	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:172:3	Share password security › basic routes do not return server errors	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:26:3	Share password security › protected slug shows password gate in the UI	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:31:3	Share password security › API rejects protected share without credentials	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:40:3	Share password security › API rejects protected share with wrong password header	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:51:3	Share password security › wrong password keeps the album locked	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:64:3	Share password security › correct password unlocks gallery and thumbnails	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:74:3	Share password security › stale password header on public slug still loads	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:85:3	Share password security › stale password header on protected slug does not bypass auth	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-password-security.spec.ts:96:3	Share password security › password cookie is scoped to the protected slug path	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › default share UI matches API capabilities	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › metadata-off share hides info panel in viewer	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-off share hides download and upload	pass	pass
+caddy	downloads-on-metadata-off	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-on share UI matches API capabilities	pass	pass
+caddy	downloads-on-metadata-on	e2e/home-demo.spec.ts:56:1	download mode saves a photo and a ZIP containing the selected photos	pass	pass
+caddy	downloads-on-metadata-on	e2e/home-demo.spec.ts:6:3	home demo uses the album and upload flow at 1440px	pass	pass
+caddy	downloads-on-metadata-on	e2e/home-demo.spec.ts:6:3	home demo uses the album and upload flow at 390px	pass	pass
+caddy	downloads-on-metadata-on	e2e/public-share-security.spec.ts:12:3	Public Share Security › public share loads but private album is not accessible	pass	pass
+caddy	downloads-on-metadata-on	e2e/public-share-security.spec.ts:30:3	Public Share Security › a foreign asset id is not reachable through a valid share key	pass	pass
+caddy	downloads-on-metadata-on	e2e/public-share-security.spec.ts:51:3	Public Share Security › extensionless thumbnail route is gone	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-asset-info.spec.ts:15:3	Shared asset info › metadata-on share exposes sanitized EXIF details	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-asset-info.spec.ts:33:3	Shared asset info › metadata-off share strips EXIF from asset details	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-asset-info.spec.ts:57:3	Shared asset info › INDIVIDUAL share lists inline assets with normalized durations	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-asset-info.spec.ts:79:3	Shared asset info › viewer info sheet lazily loads EXIF details	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:201:7	Shared album downloads › long /share URL › single-asset API download returns exact PNG, JPG, and HEIC bytes	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:201:7	Shared album downloads › short /s URL › single-asset API download returns exact PNG, JPG, and HEIC bytes	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:225:7	Shared album downloads › long /share URL › bulk ZIP download preserves exact PNG, JPG, and HEIC contents	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:225:7	Shared album downloads › short /s URL › bulk ZIP download preserves exact PNG, JPG, and HEIC contents	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:241:7	Shared album downloads › long /share URL › viewer download button saves the exact original file	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:241:7	Shared album downloads › short /s URL › viewer download button saves the exact original file	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:261:7	Shared album downloads › long /share URL › selecting one photo and downloading yields the exact original file	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:261:7	Shared album downloads › short /s URL › selecting one photo and downloading yields the exact original file	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:277:7	Shared album downloads › long /share URL › selecting several photos downloads a valid ZIP with exact contents	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-download.spec.ts:277:7	Shared album downloads › short /s URL › selecting several photos downloads a valid ZIP with exact contents	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-gallery.spec.ts:115:3	Share gallery (integration) › opens viewer, navigates with keyboard, and closes	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-gallery.spec.ts:130:3	Share gallery (integration) › plays video asset in viewer	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-gallery.spec.ts:152:3	Share gallery (integration) › video playback honours Range requests with 206 Partial Content	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-gallery.spec.ts:175:3	Share gallery (integration) › grid tiles load the small thumbnail size, not preview	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-gallery.spec.ts:21:3	Share gallery (integration) › loads album via /share/{key} with expected asset count	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-gallery.spec.ts:45:3	Share gallery (integration) › loads album via /s/{slug}	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-gallery.spec.ts:54:3	Share gallery (integration) › lazy-loads thumbnails as user scrolls	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-gallery.spec.ts:83:3	Share gallery (integration) › bounds thumbnail work to the virtual window during a fast scroll	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:138:1	mobile album actions receive taps through the sticky header	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:155:1	mobile upload sheet slides in, gives the dropzone the available space and shows picker wait	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:190:1	desktop header stays compact; downloads flow through selection	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:209:1	the mobile header flips around its horizontal axis and back without shifting the gallery	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:256:1	desktop Add photos opens the picker and upload sheet in one click	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:269:1	dropping on the album starts uploading and accepts more files in the same sheet	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:328:1	a read-only album ignores file drops	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:53:1	mobile header keeps album context and exposes photo-first actions	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:75:1	the mobile header animates between expanded and compact sizes as the album scrolls	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-i18n.spec.ts:15:5	Localization › Spanish browser › share UI is rendered in Spanish	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-i18n.spec.ts:26:5	Localization › English browser › share UI is rendered in English	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-i18n.spec.ts:36:5	Localization › Homepage language selector › switches language on demand and persists the choice	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-og.spec.ts:18:3	OpenGraph & robots › public share shell exposes OpenGraph meta and a noindex header	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-og.spec.ts:32:3	OpenGraph & robots › public share cover image is served from /raw	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-og.spec.ts:41:3	OpenGraph & robots › removed /og-cover endpoint no longer serves an image	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-og.spec.ts:48:3	OpenGraph & robots › password-protected share leaks no OpenGraph data to bots	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-og.spec.ts:65:3	OpenGraph & robots › slug routes also carry the noindex header	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:108:3	Share password security › unlocking protected slug does not require password on public slug UI	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:117:3	Share password security › fresh browser context requires password again	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:131:3	Share password security › navigating from public share to protected share does not leak previous album	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:140:3	Share password security › album A password does not unlock album B via API	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:151:3	Share password security › unlocking album A does not unlock album B in the UI	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:160:3	Share password security › album B unlocks only with its own password	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:172:3	Share password security › basic routes do not return server errors	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:26:3	Share password security › protected slug shows password gate in the UI	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:31:3	Share password security › API rejects protected share without credentials	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:40:3	Share password security › API rejects protected share with wrong password header	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:51:3	Share password security › wrong password keeps the album locked	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:64:3	Share password security › correct password unlocks gallery and thumbnails	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:74:3	Share password security › stale password header on public slug still loads	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:85:3	Share password security › stale password header on protected slug does not bypass auth	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-password-security.spec.ts:96:3	Share password security › password cookie is scoped to the protected slug path	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › default share UI matches API capabilities	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › metadata-off share hides info panel in viewer	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-off share hides download and upload	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-on share UI matches API capabilities	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:134:3	Upload pipeline › offline pauses the queue without failures; online resumes it	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:184:3	Upload pipeline › mixed PNG/JPEG/HEIC batch uploads; undecodable HEIC gets a placeholder tile	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:223:3	Upload pipeline › upload-check pins the checksum-probe contract against the running Immich	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:56:3	Upload pipeline › multi-file happy path shows optimistic tiles before completion	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:83:3	Upload pipeline › re-selecting already-uploaded files transfers zero bytes	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload-resilience.spec.ts:51:3	Upload resilience › watchdog aborts a stalled upload, the retry succeeds and the queue proceeds	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload-resilience.spec.ts:90:3	Upload resilience › a permanent 413 fails fast, the next file still uploads, and retry-failed re-attempts	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › long /share URL uploads HEIC to its album	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › long /share URL uploads JPG to its album	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › long /share URL uploads PNG to its album	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › short /s URL uploads HEIC to its album	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › short /s URL uploads JPG to its album	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › short /s URL uploads PNG to its album	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:155:1	grid loads thumbnails, viewer shows an instant poster then the preview	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:320:1	a failed tile retries once with a retry marker and then recovers	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:388:1	fast consecutive swipes each advance one image	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:79:1	browser Back steps through viewed images before closing the viewer	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:8:1	deep link opens viewer, zoom requests fullsize, and Back returns to gallery	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-virtual-window.spec.ts:112:3	Virtual window stress (integration) › slow wheel through random sections leaves no persistent blank tiles	pass	pass
+caddy	downloads-on-metadata-on	e2e/share-virtual-window.spec.ts:96:3	Virtual window stress (integration) › aggressive scrubber drags never strand blank tiles	pass	pass
+caddy	downloads-on-metadata-on	e2e/share.spec.ts:13:3	UI Smoke Tests › home page loads and shows content	pass	pass
+caddy	downloads-on-metadata-on	e2e/share.spec.ts:25:3	UI Smoke Tests › home page has correct structure	pass	pass
+caddy	downloads-on-metadata-on	e2e/share.spec.ts:36:3	UI Smoke Tests › handles direct URL navigation	pass	pass
+caddy	downloads-on-metadata-on	e2e/share.spec.ts:44:3	UI Smoke Tests › viewport is configured correctly	pass	pass
+caddy	hotlink	e2e/share-download-hotlink.spec.ts:25:3	Downloads under hotlink protection › direct navigation to an asset is blocked (protection is active)	pass	pass
+caddy	hotlink	e2e/share-download-hotlink.spec.ts:33:3	Downloads under hotlink protection › viewer, single-selection, and multi-select ZIP all download via the app	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:108:3	Share password security › unlocking protected slug does not require password on public slug UI	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:117:3	Share password security › fresh browser context requires password again	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:131:3	Share password security › navigating from public share to protected share does not leak previous album	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:140:3	Share password security › album A password does not unlock album B via API	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:151:3	Share password security › unlocking album A does not unlock album B in the UI	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:160:3	Share password security › album B unlocks only with its own password	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:172:3	Share password security › basic routes do not return server errors	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:26:3	Share password security › protected slug shows password gate in the UI	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:31:3	Share password security › API rejects protected share without credentials	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:40:3	Share password security › API rejects protected share with wrong password header	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:51:3	Share password security › wrong password keeps the album locked	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:64:3	Share password security › correct password unlocks gallery and thumbnails	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:74:3	Share password security › stale password header on public slug still loads	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:85:3	Share password security › stale password header on protected slug does not bypass auth	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-password-security.spec.ts:96:3	Share password security › password cookie is scoped to the protected slug path	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › default share UI matches API capabilities	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › metadata-off share hides info panel in viewer	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-off share hides download and upload	pass	pass
+traefik	downloads-off-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-on share UI matches API capabilities	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:108:3	Share password security › unlocking protected slug does not require password on public slug UI	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:117:3	Share password security › fresh browser context requires password again	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:131:3	Share password security › navigating from public share to protected share does not leak previous album	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:140:3	Share password security › album A password does not unlock album B via API	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:151:3	Share password security › unlocking album A does not unlock album B in the UI	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:160:3	Share password security › album B unlocks only with its own password	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:172:3	Share password security › basic routes do not return server errors	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:26:3	Share password security › protected slug shows password gate in the UI	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:31:3	Share password security › API rejects protected share without credentials	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:40:3	Share password security › API rejects protected share with wrong password header	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:51:3	Share password security › wrong password keeps the album locked	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:64:3	Share password security › correct password unlocks gallery and thumbnails	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:74:3	Share password security › stale password header on public slug still loads	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:85:3	Share password security › stale password header on protected slug does not bypass auth	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-password-security.spec.ts:96:3	Share password security › password cookie is scoped to the protected slug path	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › default share UI matches API capabilities	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › metadata-off share hides info panel in viewer	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-off share hides download and upload	pass	pass
+traefik	downloads-on-metadata-off	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-on share UI matches API capabilities	pass	pass
+traefik	downloads-on-metadata-on	e2e/home-demo.spec.ts:56:1	download mode saves a photo and a ZIP containing the selected photos	pass	pass
+traefik	downloads-on-metadata-on	e2e/home-demo.spec.ts:6:3	home demo uses the album and upload flow at 1440px	pass	pass
+traefik	downloads-on-metadata-on	e2e/home-demo.spec.ts:6:3	home demo uses the album and upload flow at 390px	pass	pass
+traefik	downloads-on-metadata-on	e2e/public-share-security.spec.ts:12:3	Public Share Security › public share loads but private album is not accessible	pass	pass
+traefik	downloads-on-metadata-on	e2e/public-share-security.spec.ts:30:3	Public Share Security › a foreign asset id is not reachable through a valid share key	pass	pass
+traefik	downloads-on-metadata-on	e2e/public-share-security.spec.ts:51:3	Public Share Security › extensionless thumbnail route is gone	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-asset-info.spec.ts:15:3	Shared asset info › metadata-on share exposes sanitized EXIF details	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-asset-info.spec.ts:33:3	Shared asset info › metadata-off share strips EXIF from asset details	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-asset-info.spec.ts:57:3	Shared asset info › INDIVIDUAL share lists inline assets with normalized durations	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-asset-info.spec.ts:79:3	Shared asset info › viewer info sheet lazily loads EXIF details	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:201:7	Shared album downloads › long /share URL › single-asset API download returns exact PNG, JPG, and HEIC bytes	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:201:7	Shared album downloads › short /s URL › single-asset API download returns exact PNG, JPG, and HEIC bytes	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:225:7	Shared album downloads › long /share URL › bulk ZIP download preserves exact PNG, JPG, and HEIC contents	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:225:7	Shared album downloads › short /s URL › bulk ZIP download preserves exact PNG, JPG, and HEIC contents	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:241:7	Shared album downloads › long /share URL › viewer download button saves the exact original file	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:241:7	Shared album downloads › short /s URL › viewer download button saves the exact original file	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:261:7	Shared album downloads › long /share URL › selecting one photo and downloading yields the exact original file	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:261:7	Shared album downloads › short /s URL › selecting one photo and downloading yields the exact original file	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:277:7	Shared album downloads › long /share URL › selecting several photos downloads a valid ZIP with exact contents	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-download.spec.ts:277:7	Shared album downloads › short /s URL › selecting several photos downloads a valid ZIP with exact contents	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-gallery.spec.ts:115:3	Share gallery (integration) › opens viewer, navigates with keyboard, and closes	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-gallery.spec.ts:130:3	Share gallery (integration) › plays video asset in viewer	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-gallery.spec.ts:152:3	Share gallery (integration) › video playback honours Range requests with 206 Partial Content	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-gallery.spec.ts:175:3	Share gallery (integration) › grid tiles load the small thumbnail size, not preview	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-gallery.spec.ts:21:3	Share gallery (integration) › loads album via /share/{key} with expected asset count	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-gallery.spec.ts:45:3	Share gallery (integration) › loads album via /s/{slug}	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-gallery.spec.ts:54:3	Share gallery (integration) › lazy-loads thumbnails as user scrolls	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-gallery.spec.ts:83:3	Share gallery (integration) › bounds thumbnail work to the virtual window during a fast scroll	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:138:1	mobile album actions receive taps through the sticky header	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:155:1	mobile upload sheet slides in, gives the dropzone the available space and shows picker wait	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:190:1	desktop header stays compact; downloads flow through selection	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:209:1	the mobile header flips around its horizontal axis and back without shifting the gallery	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:256:1	desktop Add photos opens the picker and upload sheet in one click	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:269:1	dropping on the album starts uploading and accepts more files in the same sheet	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:328:1	a read-only album ignores file drops	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:53:1	mobile header keeps album context and exposes photo-first actions	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-header-experience.spec.ts:75:1	the mobile header animates between expanded and compact sizes as the album scrolls	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-i18n.spec.ts:15:5	Localization › Spanish browser › share UI is rendered in Spanish	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-i18n.spec.ts:26:5	Localization › English browser › share UI is rendered in English	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-i18n.spec.ts:36:5	Localization › Homepage language selector › switches language on demand and persists the choice	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-og.spec.ts:18:3	OpenGraph & robots › public share shell exposes OpenGraph meta and a noindex header	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-og.spec.ts:32:3	OpenGraph & robots › public share cover image is served from /raw	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-og.spec.ts:41:3	OpenGraph & robots › removed /og-cover endpoint no longer serves an image	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-og.spec.ts:48:3	OpenGraph & robots › password-protected share leaks no OpenGraph data to bots	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-og.spec.ts:65:3	OpenGraph & robots › slug routes also carry the noindex header	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:108:3	Share password security › unlocking protected slug does not require password on public slug UI	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:117:3	Share password security › fresh browser context requires password again	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:131:3	Share password security › navigating from public share to protected share does not leak previous album	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:140:3	Share password security › album A password does not unlock album B via API	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:151:3	Share password security › unlocking album A does not unlock album B in the UI	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:160:3	Share password security › album B unlocks only with its own password	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:172:3	Share password security › basic routes do not return server errors	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:26:3	Share password security › protected slug shows password gate in the UI	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:31:3	Share password security › API rejects protected share without credentials	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:40:3	Share password security › API rejects protected share with wrong password header	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:51:3	Share password security › wrong password keeps the album locked	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:64:3	Share password security › correct password unlocks gallery and thumbnails	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:74:3	Share password security › stale password header on public slug still loads	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:85:3	Share password security › stale password header on protected slug does not bypass auth	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-password-security.spec.ts:96:3	Share password security › password cookie is scoped to the protected slug path	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › default share UI matches API capabilities	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › metadata-off share hides info panel in viewer	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-off share hides download and upload	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-proxy-options.spec.ts:92:5	Proxy and shared-link options (UI) › override-on share UI matches API capabilities	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:134:3	Upload pipeline › offline pauses the queue without failures; online resumes it	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:184:3	Upload pipeline › mixed PNG/JPEG/HEIC batch uploads; undecodable HEIC gets a placeholder tile	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:223:3	Upload pipeline › upload-check pins the checksum-probe contract against the running Immich	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:56:3	Upload pipeline › multi-file happy path shows optimistic tiles before completion	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload-pipeline.spec.ts:83:3	Upload pipeline › re-selecting already-uploaded files transfers zero bytes	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload-resilience.spec.ts:51:3	Upload resilience › watchdog aborts a stalled upload, the retry succeeds and the queue proceeds	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload-resilience.spec.ts:90:3	Upload resilience › a permanent 413 fails fast, the next file still uploads, and retry-failed re-attempts	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › long /share URL uploads HEIC to its album	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › long /share URL uploads JPG to its album	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › long /share URL uploads PNG to its album	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › short /s URL uploads HEIC to its album	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › short /s URL uploads JPG to its album	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-upload.spec.ts:48:7	Shared album uploads › short /s URL uploads PNG to its album	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:155:1	grid loads thumbnails, viewer shows an instant poster then the preview	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:320:1	a failed tile retries once with a retry marker and then recovers	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:388:1	fast consecutive swipes each advance one image	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:79:1	browser Back steps through viewed images before closing the viewer	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-viewer-experience.spec.ts:8:1	deep link opens viewer, zoom requests fullsize, and Back returns to gallery	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-virtual-window.spec.ts:112:3	Virtual window stress (integration) › slow wheel through random sections leaves no persistent blank tiles	pass	pass
+traefik	downloads-on-metadata-on	e2e/share-virtual-window.spec.ts:96:3	Virtual window stress (integration) › aggressive scrubber drags never strand blank tiles	pass	pass
+traefik	downloads-on-metadata-on	e2e/share.spec.ts:13:3	UI Smoke Tests › home page loads and shows content	pass	pass
+traefik	downloads-on-metadata-on	e2e/share.spec.ts:25:3	UI Smoke Tests › home page has correct structure	pass	pass
+traefik	downloads-on-metadata-on	e2e/share.spec.ts:36:3	UI Smoke Tests › handles direct URL navigation	pass	pass
+traefik	downloads-on-metadata-on	e2e/share.spec.ts:44:3	UI Smoke Tests › viewport is configured correctly	pass	pass
+traefik	hotlink	e2e/share-download-hotlink.spec.ts:25:3	Downloads under hotlink protection › direct navigation to an asset is blocked (protection is active)	pass	pass
+traefik	hotlink	e2e/share-download-hotlink.spec.ts:33:3	Downloads under hotlink protection › viewer, single-selection, and multi-select ZIP all download via the app	pass	pass

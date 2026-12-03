@@ -76,7 +76,7 @@ export function useViewerCarousel(options: Options) {
     transitionFallbackId = window.setTimeout(commitPendingStep, 360);
   }
 
-  function onTransitionEnd(event: TransitionEvent) {
+  function onTransitionEnd(event: Pick<TransitionEvent, 'target' | 'currentTarget' | 'propertyName'>) {
     // Ignore bubbled transitions (e.g. ProtectedImage opacity fade on vw-btn hover).
     if (event.target !== event.currentTarget) return;
     if (event.propertyName !== 'transform') return;

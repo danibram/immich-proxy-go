@@ -160,7 +160,7 @@ export default function ViewerVideoLayer(props: Props) {
         class="vw-img"
         src={media.getVideoUrl(props.assetId)}
         poster={props.posterUrl}
-        controlsList="nodownload"
+        controlslist="nodownload"
         playsinline
         preload="metadata"
         onPlay={onPlay}
