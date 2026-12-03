@@ -107,6 +107,27 @@ describe('UploadQueue', () => {
     expect(h.queue.isActive()).toBe(false);
   });
 
+  it('starts uploading before later files in the selection finish hashing', async () => {
+    let finishLastHash = () => {};
+    const lastHash = new Promise<string>((resolve) => {
+      finishLastHash = () => resolve('sha1-of-last.jpg');
+    });
+    const h = makeHarness({
+      hashFile: vi.fn(async (file) => file.name === 'last.jpg' ? lastHash : `sha1-of-${file.name}`),
+    });
+    const firstFiles = Array.from({ length: 8 }, (_, index) => makeFile(`${index}.jpg`));
+    h.queue.addFiles([...firstFiles, makeFile('last.jpg')]);
+
+    try {
+      await settle();
+      expect(byName(h.items(), 'last.jpg').status).toBe('hashing');
+      expect(h.uploads.map(({ file }) => file.name)).toContain('0.jpg');
+    } finally {
+      h.queue.dispose();
+      finishLastHash();
+    }
+  });
+
   it('marks pre-existing checksums as duplicates without uploading them', async () => {
     const h = makeHarness({
       checkExisting: vi.fn(async () =>

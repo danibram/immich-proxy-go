@@ -223,8 +223,15 @@ export class UploadQueue {
   // ---- pipeline ----
 
   private async processBatch(ids: number[]): Promise<void> {
-    // Hash sequentially (one worker, constant memory), then one dedupe check
-    // for the whole selection so already-uploaded files cost zero bytes.
+    const batchSize = 8;
+    for (let offset = 0; offset < ids.length && !this.disposed; offset += batchSize) {
+      await this.prepareUploads(ids.slice(offset, offset + batchSize));
+    }
+  }
+
+  private async prepareUploads(ids: number[]): Promise<void> {
+    // Hash sequentially to bound memory. Check each group for duplicates
+    // so the first uploads can start while later files are still hashing.
     for (const id of ids) {
       const item = this.find(id);
       if (!item || item.status !== 'pending') continue;
