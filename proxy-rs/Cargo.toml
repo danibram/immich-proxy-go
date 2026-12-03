@@ -34,7 +34,7 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-zip = { version = "4", default-features = false }
+zip = { version = "9", default-features = false }
 
 [profile.dev]
 debug = 0
