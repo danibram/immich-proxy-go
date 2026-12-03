@@ -16,7 +16,7 @@ assert_json_password_required() {
 }
 
 sign_stale_password_cookie() {
-  # Must match proxy/internal/sharecookie/cookie_test.go TestSign_e2eStalePasswordVector
+  # Fixture signed with the E2E cookie secret for an unrelated album password.
   printf '%s' 'c3RhbGUtcGFzc3dvcmQtZnJvbS1hbm90aGVyLXNoYXJl.z3XQleAhHpf-MgTQS9fgvqCyrYCNK0g6TIeUBMgp0T0='
 }
 

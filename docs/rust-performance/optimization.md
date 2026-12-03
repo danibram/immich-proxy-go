@@ -1,5 +1,7 @@
 # Cuánto añade el proxy a Immich
 
+Registro histórico de la migración. Los comandos y las rutas de este informe corresponden al [checkout v1.20.0](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/). La arquitectura actual se describe en [ADR-013](../adrs/013-rust-backend.md).
+
 ## Lecturas individuales
 
 | Mediana de latencia p50, ms | Immich directo | Rust anterior | Rust optimizado |

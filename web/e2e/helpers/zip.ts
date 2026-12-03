@@ -16,7 +16,7 @@ function findEndOfCentralDirectory(zip: Buffer): number {
   throw new Error(`invalid ZIP: end-of-central-directory record missing (${zip.length} bytes)`);
 }
 
-/** Extract the regular files written by Go's archive/zip package. */
+/** Extract the regular files in a downloaded album ZIP. */
 export function unzipEntries(zip: Buffer): Map<string, Buffer> {
   const endOffset = findEndOfCentralDirectory(zip);
   const entryCount = zip.readUInt16LE(endOffset + 10);

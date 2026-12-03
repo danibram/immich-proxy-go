@@ -14,20 +14,26 @@ build: build-web build-proxy
 
 # Build frontend only
 build-web:
-    cd web && npm install && npm run build
+    cd web && npm ci && npm run build
 
 # Build backend only
 build-proxy:
-    cd proxy && go build -o ../bin/immich-proxy ./cmd/server
+    cargo build --manifest-path proxy-rs/Cargo.toml --locked
 
 # === Test ===
 
 # Run all tests (backend + frontend)
 test: test-backend test-frontend
 
-# Run Go backend tests
+# Run Rust unit tests and the local HTTP contract
 test-backend:
-    cd proxy && go test ./... -v
+    cargo test --manifest-path proxy-rs/Cargo.toml --locked
+    just test-contract
+
+test-contract:
+    mkdir -p bin
+    python3 e2e/contract/build_rust.py bin/contract-proxy --target-dir "${IPP_CONTRACT_TARGET_DIR:-bin/contract-target}"
+    python3 e2e/contract/run.py --server bin/contract-proxy
 
 # Run Vitest frontend tests
 test-frontend:
@@ -47,7 +53,7 @@ test-e2e-ui:
 
 # Run tests with coverage
 test-coverage:
-    cd proxy && go test ./... -cover
+    cargo llvm-cov --manifest-path proxy-rs/Cargo.toml --locked
     cd web && npm run test:coverage
 
 # Watch frontend tests
@@ -61,26 +67,19 @@ dev-web:
     cd "{{ justfile_directory() }}/web" && npm run dev
 
 # Start backend; rebuilds web once then serves web/dist on :3000 (no hot reload)
-dev-proxy: build-proxy build-web
-    IPP_OPTIONS_CACHE_TTL=0 "{{ justfile_directory() }}/bin/immich-proxy" --web-dir "{{ justfile_directory() }}/web/dist" --config "{{ justfile_directory() }}/config.yaml" 2>&1 | \
-    jq -r '"\(.timestamp | split("T")[1] | split("+")[0]) [\(.level | ascii_upcase)] \(.msg)\(if .error then ": " + .error else "" end)"'
+dev-proxy: build-web
+    IPP_OPTIONS_CACHE_TTL=0 just run
 
-# Like dev-proxy but rebuilds web/dist automatically on file changes (refresh browser manually)
-dev-proxy-watch: build-proxy build-web
+# Rebuild the static files as the frontend changes
+dev-proxy-watch: build-web
     #!/usr/bin/env bash
     set -euo pipefail
-    trap 'kill 0' EXIT INT TERM
-    cd "{{ justfile_directory() }}/web"
-    npm run build:watch &
-    IPP_OPTIONS_CACHE_TTL=0 "{{ justfile_directory() }}/bin/immich-proxy" \
-      --web-dir "{{ justfile_directory() }}/web/dist" \
-      --config "{{ justfile_directory() }}/config.yaml" 2>&1 | \
-    jq -r '"\(.timestamp | split("T")[1] | split("+")[0]) [\(.level | ascii_upcase)] \(.msg)\(if .error then ": " + .error else "" end)"'
+    (cd web && exec ./node_modules/.bin/vite build --watch) &
+    watcher=$!
+    trap 'kill "$watcher" 2>/dev/null || true' EXIT
+    IPP_OPTIONS_CACHE_TTL=0 just run
 
-# Build frontend once and serve it through the Go proxy
-dev-proxy-static: build-proxy build-web
-    IPP_OPTIONS_CACHE_TTL=0 "{{ justfile_directory() }}/bin/immich-proxy" --web-dir "{{ justfile_directory() }}/web/dist" --config "{{ justfile_directory() }}/config.yaml" 2>&1 | \
-    jq -r '"\(.timestamp | split("T")[1] | split("+")[0]) [\(.level | ascii_upcase)] \(.msg)\(if .error then ": " + .error else "" end)"'
+dev-proxy-static: dev-proxy
 
 # Start both frontend and backend (requires tmux or run in separate terminals)
 dev: build
@@ -94,17 +93,17 @@ dev: build
 
 # Run the built proxy
 run *ARGS:
-    "{{ justfile_directory() }}/bin/immich-proxy" --web-dir "{{ justfile_directory() }}/web/dist" --config "{{ justfile_directory() }}/config.yaml" {{ARGS}}
+    cargo run --manifest-path proxy-rs/Cargo.toml --locked -- --web-dir "{{ justfile_directory() }}/web/dist" --config "{{ justfile_directory() }}/config.yaml" {{ARGS}}
 
 # === Docker ===
 
 # Build Docker image
 docker-build:
-    docker build -t immich-proxy-go .
+    docker build -t immich-public-proxy .
 
 # Run Docker container
 docker-run:
-    docker run -p 3000:3000 --env-file .env immich-proxy-go
+    docker run -p 3000:3000 --env-file .env immich-public-proxy
 
 # Build and run Docker
 docker: docker-build docker-run
@@ -113,8 +112,8 @@ docker: docker-build docker-run
 
 # Install all dependencies
 install:
-    cd web && npm install
-    cd proxy && go mod download
+    cd web && npm ci
+    cargo fetch --manifest-path proxy-rs/Cargo.toml --locked
 
 # Install Playwright browsers
 install-playwright:
@@ -131,20 +130,19 @@ clean:
 # Clean everything including caches
 clean-all: clean
     rm -rf web/.vite
-    rm -rf proxy/vendor
-    go clean -cache
+    cargo clean --manifest-path proxy-rs/Cargo.toml
 
 # === Lint ===
 
 # Run linters
 lint:
-    -cd web && npm run lint
-    -cd proxy && golangci-lint run ./...
+    cd web && npm run typecheck
+    cargo clippy --manifest-path proxy-rs/Cargo.toml --locked --all-targets -- -D warnings
 
 # Format code
 fmt:
     cd web && npx prettier --write "src/**/*.{ts,tsx,css}"
-    cd proxy && go fmt ./...
+    cargo fmt --manifest-path proxy-rs/Cargo.toml
 
 # === Info ===
 
@@ -154,7 +152,7 @@ info:
     @echo "==================="
     @echo ""
     @echo "Frontend: SolidJS + Tailwind"
-    @echo "Backend:  Go + Chi"
+    @echo "Backend:  Rust + Axum"
     @echo ""
     @echo "Quick start:"
     @echo "  just install    # Install dependencies"
@@ -163,7 +161,7 @@ info:
     @echo ""
     @echo "Development:"
     @echo "  just dev-web         # Vite on :5173 (hot reload)"
-    @echo "  just dev-proxy       # Go proxy on :3000 (static dist, rebuild on start)"
+    @echo "  just dev-proxy       # Rust proxy on :3000 (static dist, rebuild on start)"
     @echo "  just dev-proxy-watch # :3000 + auto-rebuild dist on save"
     @echo ""
     @echo "Testing:"

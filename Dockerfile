@@ -19,33 +19,6 @@ COPY web/ ./
 # Build the web UI
 RUN npm run build
 
-# Stage 2: Build the Go proxy
-# Runs on the build host's platform and cross-compiles to the target arch
-# (TARGETOS/TARGETARCH are provided by buildx), so no QEMU-emulated compile.
-FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS go-builder
-
-ARG TARGETOS
-ARG TARGETARCH
-
-WORKDIR /app
-
-# Install build dependencies
-RUN apk add --no-cache git
-
-# Copy go module files
-COPY proxy/go.mod proxy/go.sum ./proxy/
-
-# Download dependencies
-WORKDIR /app/proxy
-RUN go mod download
-
-# Copy source files
-COPY proxy/ ./
-
-# Build the binary (cross-compiled to the requested platform)
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
-    go build -a -installsuffix cgo -o /app/immich-proxy ./cmd/server/
-
 FROM rust:1.91-alpine AS rust-builder
 RUN apk add --no-cache musl-dev
 WORKDIR /app/proxy-rs
@@ -55,7 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release && cp target/release/immich-public-proxy /app/immich-proxy
 
 # Stage 3: Final image
-FROM alpine:3.19 AS runtime
+FROM alpine:3.19 AS rust
 
 WORKDIR /app
 
@@ -81,13 +54,8 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD wget --no-verbose --tries=1 --spider http://localhost:3000/healthcheck || exit 1
 
+COPY --from=rust-builder /app/immich-proxy /app/immich-proxy
+
 # Run the proxy
 ENTRYPOINT ["/app/immich-proxy"]
 CMD ["--web-dir", "/app/web/dist"]
-
-FROM runtime AS go
-# Copy the binary from go-builder
-COPY --from=go-builder /app/immich-proxy /app/immich-proxy
-
-FROM runtime AS rust
-COPY --from=rust-builder /app/immich-proxy /app/immich-proxy

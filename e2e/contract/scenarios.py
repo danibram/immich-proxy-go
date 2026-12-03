@@ -57,27 +57,17 @@ def routes(r, group, global_routes):
                 .replace("{jobID}", "0" * 32).replace("{uploadID}", "fixture-session")
                 .replace("{ext}", "webp").replace("*", "demo.js" if global_routes else "viewer/1"))
         payload = None
-        status = 200
+        status = int(row["fixture_status"])
         headers = {}
-        if row["go"] == "redirect":
-            status = 307
-        elif row["go"] == "redirectHomepage":
-            status = 302
-        elif "{jobID}" in pattern:
-            status = 404
-        elif method == "POST":
+        if method == "POST":
             if pattern.endswith("/download"):
-                payload, status = {"assetIds": [IMAGE]}, 400
+                payload = {"assetIds": [IMAGE]}
             elif pattern.endswith("/password"):
                 path, payload = r.base("locked") + ME + "/password", {"password": PASSWORD}
             elif pattern.endswith("/upload-check"):
                 payload = {"files": []}
             elif pattern.endswith("/assets"):
-                payload, headers, status = b"direct", FORM, 201
-            else:
-                status = 400
-        elif method == "DELETE":
-            status = 204
+                payload, headers = b"direct", FORM
 
         def normal():
             reply = r.call("response", method, path, status, payload, headers)
@@ -95,8 +85,14 @@ def routes(r, group, global_routes):
             def ordinary():
                 reply = r.call("response", verb, path, 405)
                 expect(reply.body, b"")
-                if method not in reply.headers.get("allow", "").split(", "):
-                    raise AssertionError(f"Allow omits {method}")
+                if verb == "HEAD":
+                    expect(reply.headers.get("content-length"), None)
+                allowed = {method}
+                if pattern == "/":
+                    allowed = {"GET", "HEAD"}
+                elif pattern == "{share}/api/assets/download":
+                    allowed = {"GET", "POST"}
+                expect(set(reply.headers["allow"].split(", ")), allowed)
             group(f"{verb} {pattern}", ordinary)
 
         def preflight():
@@ -143,6 +139,14 @@ def read(r):
         r.call("expired " + name, "GET", r.base("expired") + suffix, status)
     r.call("unknown asset", "GET", base + f"/api/assets/{ALBUM}", 404)
     r.call("trashed download", "POST", base + BULK, 400, {"assetIds": [IMAGE, TRASH]})
+
+
+def access(r):
+    path = r.base("revoked") + ME + "?accessOnly=1"
+    before = r.fixture.hits.copy()
+    expect(r.call("active", "GET", path, 200).json(), {"id": "test-link", "expiresAt": None})
+    r.call("revoked", "GET", path, 404)
+    expect(dict(r.fixture.hits - before), {(r.kind + "-revoked", ME): 2})
 
 
 def media(r):
@@ -200,6 +204,7 @@ def shell(r):
         reply = r.call("bare mount " + method, method, r.base("open"), 405)
         expect(reply.body, b"")
     r.call("unknown top level", "GET", "/not-registered", 404)
+    r.call("download as asset ID", "GET", r.base("open") + BULK, 400)
     r.call("unknown api", "GET", r.base("open") + "/api/missing", 404)
     r.call("missing static fallback", "GET", "/assets/missing.js", 200)
     blocked = r.call("other origin", "OPTIONS", r.base("open") + ME, 200, headers={
@@ -217,7 +222,10 @@ def password(r):
     expect(cookie["path"], base)
     expect(cookie["max-age"], "86400")
     expect((bool(cookie["httponly"]), bool(cookie["secure"]), cookie["samesite"].lower()), (True, True, "strict"))
-    header = {"Cookie": f"{cookie.key}={cookie.value}"}
+    legacy = "Zml4dHVyZS1wYXNzd29yZA==.9EdOE6KL4Vp9tRnj70IW9WdrKQdx8h3vU0tksHMyPm8="
+    expect(cookie.value, legacy)
+    header = {"Cookie": f"{cookie.key}={legacy}"}
+    r.call("published cookie", "GET", base + ME, 200, headers=header)
     got = r.call("private thumbnail", "GET", base + THUMBNAIL, 200, headers=header)
     expect(got.headers.get("cache-control"), "private, max-age=45")
     expect(got.body, THUMB["thumbnail"])

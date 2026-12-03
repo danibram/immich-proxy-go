@@ -16,7 +16,7 @@ export interface UploadLimits {
 
 export type UploadRoute = 'single' | 'chunked' | 'too-large';
 
-// Matches the Go defaults so a proxy that predates the meta tags (or a test
+// Matches the proxy defaults so a proxy that predates the meta tags (or a test
 // with no DOM) still behaves sensibly: single-shot only, server-enforced cap.
 export const FALLBACK_UPLOAD_LIMITS: UploadLimits = {
   chunkSize: 50 * 1024 * 1024,

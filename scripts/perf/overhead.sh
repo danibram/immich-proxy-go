@@ -2,7 +2,8 @@
 set -euo pipefail
 network=${1:?Pass the seeded network}
 seed=${2:?Pass the absolute seed.env from both E2E seed scripts}
-candidate=${3:?Pass the optimized image}
+candidate=${3:?Pass the candidate image tag}
+baseline=${4:-ghcr.io/danibram/immich-proxy-go:1.20.0}
 root=$(cd "$(dirname "$0")" && pwd)
 subjects=()
 cleanup() {
@@ -10,7 +11,7 @@ cleanup() {
 }
 trap cleanup EXIT
 for peer in before after; do
-  image=ipp-parity-rust:checkout
+  image=$baseline
   if [[ "$peer" == after ]]; then image=$candidate; fi
   subjects+=("$(docker run -d --rm --no-healthcheck --log-driver local --log-opt max-size=10m --log-opt max-file=3 \
     --cpus=2 --cpuset-cpus=0,1 --memory=4g --memory-swap=4g --network "$network" --network-alias "$peer" \

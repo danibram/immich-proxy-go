@@ -1,27 +1,16 @@
-# HTTP parity
+# Rust HTTP contract
 
-Run the inventory from the repository root. It checks each declared Go registration and the name of its reference test. The 26 registrations expand to 42 public method and path pairs. The 16 shared routes run under both `/share/{key}` and `/s/{slug}`.
+Run `just test-contract` from the repository root. The recipe builds a loopback-only copy of the Rust server for local testing. Python starts a fresh Immich fixture, web directory and temporary storage for each version and configuration. It checks both public URL formats.
 
-```sh
-python3 -B e2e/parity/inventory.py
-```
-
-The runner accepts paths to local executables. In an isolated network namespace with only loopback, pass the ordinary Go and Rust binaries directly. On a host with other interfaces, the two build helpers make temporary copies of the listeners and change their bind addresses to 127.0.0.1. They keep all handlers and router registrations from the checkout. The Rust helper needs the dependencies for Cargo.lock in the local Cargo cache.
+CI also builds the Rust server from v1.20.0, runs the same cases against both binaries and checks that existing cookies still work. To compare two binaries in an isolated environment:
 
 ```sh
-work=$(mktemp -d)
-python3 e2e/parity/build_go.py "$work/go-proxy"
-python3 e2e/parity/build_rust.py "$work/rust-proxy" --target-dir "$work/target"
-python3 -B e2e/parity/run.py --go "$work/go-proxy" --rust "$work/rust-proxy" --matrix "$work/results.tsv"
+python3 e2e/contract/run.py --server /path/to/candidate --reference /path/to/released-rust --matrix results.tsv
 ```
 
-To run the Go baseline alone, omit `--rust`. Each backend gets a new upstream fixture, YAML file, web directory and private upload and ZIP directories. Both use the same test secret. The runner connects to numeric loopback addresses, passes only the environment settings declared by the fixture and removes its temporary files on exit.
+The [route inventory](routes.tsv) lists each method, path, expected fixture status and handler. Add new routes there and exercise their success and denial cases. When the contract changes intentionally, document the change in the [API specification](../../docs/specs/api.md) and review the comparison baseline.
 
 ## Coverage
-
-[routes.tsv](routes.tsv) lists the Go and Rust functions for each registered route. Each matrix row gives the prefix, operation and fixture version. For example, `HEAD {share}/raw` with prefix `s` tests `HEAD /s/slug-open/raw`. Every route has a declared-method request, plain HEAD, plain OPTIONS and CORS preflight. The ZIP and chunk scenarios follow generated jobs and live upload sessions beyond those routing checks.
-
-[go-tests.tsv](go-tests.tsv) maps each Go test file to related HTTP cases and Rust modules. Some unit tests exercise internals such as idle timers. The HTTP comparison uses independent processes and records their externally visible behavior.
 
 | Case | Fixture and assertions |
 | --- | --- |
@@ -38,4 +27,4 @@ To run the Go baseline alone, omit `--rust`. Each backend gets a new upstream fi
 
 The runner compares status, JSON values, redirect location, selected response headers and body bytes. It compares Allow, Vary and CORS header lists as sets. It validates Content-Length against the received bytes when present. JSON whitespace and ZIP container size can differ between implementations. For ZIP responses the runner compares member names, compression methods and uncompressed bytes. It parses the creation timestamp and compares progress against the job that issued it. Concurrent workers can finish different numbers of files before a permanent error.
 
-A failed assertion or response difference makes the command exit with status 1. The TSV stores the first difference per case. The real Immich, Caddy, Traefik and Playwright runs belong to Sol's Docker matrix.
+A failed assertion or response difference makes the command exit with status 1. The TSV stores the first difference per case. The real Immich, Caddy, Traefik and Playwright runs run in the [Compose suite](../README.md).

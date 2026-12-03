@@ -1,5 +1,5 @@
 """Measure ZIP retention using the ordinary server clock in each Linux image."""
-from concurrent.futures import ThreadPoolExecutor
+import argparse
 from pathlib import Path
 import tempfile
 import time
@@ -8,9 +8,9 @@ from runtime import request, serve
 from scenarios import BULK, FILES, expect
 
 
-def measure(backend):
+def measure(binary):
     with tempfile.TemporaryDirectory() as work:
-        with serve(f"/binaries/{backend}", Path(work) / "server", 3) as (port, _, _, tmp):
+        with serve(binary, Path(work) / "server", 3) as (port, _, _, tmp):
             base = "/share/key-open"
             result = request(port, "POST", base + BULK, FILES)
             expect(result.status, 200)
@@ -32,10 +32,10 @@ def measure(backend):
             expect(request(port, "GET", path).status, 404)
             expect(request(port, "GET", path + "/file").status, 404)
             expect(list(tmp.iterdir()), [])
-            return f"{backend}\t200\t{elapsed:.1f}\t404\t404\t0"
+            return f"rust\t200\t{elapsed:.1f}\t404\t404\t0"
 
 
 print("backend\tfile_at_595s\tfirst_404_seconds\tstatus_after\tfile_after\tremaining_files", flush=True)
-with ThreadPoolExecutor(2) as pool:
-    for row in pool.map(measure, ("go", "rust")):
-        print(row)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--server", type=Path, required=True)
+print(measure(parser.parse_args().server.resolve()))

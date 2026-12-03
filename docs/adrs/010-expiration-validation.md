@@ -7,18 +7,7 @@ Accepted
 Immich shared links can have an expiration date. While Immich validates this server-side, we add a double-check for defense in depth.
 
 ## Decision
-Validate expiration client-side before processing requests:
-
-```go
-func (h *ShareHandler) validateSharedLink(link *immich.SharedLink) (string, int) {
-    if link.ExpiresAt != nil && link.ExpiresAt.Before(time.Now()) {
-        return "Shared link has expired", http.StatusGone
-    }
-    return "", 0
-}
-```
-
-Returns HTTP 410 Gone for expired links.
+The proxy checks the expiration time on the shared link. Reading an expired link returns HTTP 410. [Shared link handler](../../proxy-rs/src/read.rs)
 
 Applied to:
 - `GetSharedLink`

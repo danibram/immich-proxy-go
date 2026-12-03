@@ -1,9 +1,10 @@
-"""Compare local proxy binaries using isolated loopback fixtures."""
+"""Run the HTTP contract with isolated Immich fixtures and an optional reference binary."""
 import argparse
 from collections import Counter
 import contextlib
 import csv
 from pathlib import Path
+import subprocess
 import tempfile
 
 import scenarios as cases
@@ -16,7 +17,7 @@ def difference(left, right, path="response"):
     if isinstance(left, dict) and isinstance(right, dict):
         for key in sorted(left.keys() | right.keys()):
             if key not in left or key not in right:
-                return f"{path}.{key} only present in {'Go' if key in left else 'Rust'}"
+                return f"{path}.{key} only present in {'reference' if key in left else 'candidate'}"
             diff = difference(left[key], right[key], path + "." + str(key))
             if diff:
                 return diff
@@ -25,18 +26,25 @@ def difference(left, right, path="response"):
             diff = difference(a, b, f"{path}[{i}]")
             if diff:
                 return diff
-    return f"{path}: Go {str(left)[:180]!r}, Rust {str(right)[:180]!r}"
+    return f"{path}: reference {str(left)[:180]!r}, candidate {str(right)[:180]!r}"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--go", required=True, type=Path, help="Local Go binary")
-    parser.add_argument("--rust", type=Path, help="Local Rust binary")
+    parser.add_argument("--server", required=True, type=Path, help="Rust binary under test")
+    parser.add_argument("--reference", type=Path, help="Released Rust binary to compare")
     parser.add_argument("--matrix", type=Path, help="Write the result for each case as TSV")
     args = parser.parse_args()
-    binaries = {"go": args.go.resolve()}
-    if args.rust:
-        binaries["rust"] = args.rust.resolve()
+    binaries = {"candidate": args.server.resolve()}
+    if args.reference:
+        binaries["reference"] = args.reference.resolve()
+    for binary in binaries.values():
+        for flag, code in (("--help", 0), ("-h", 0), ("--unknown", 2), ("--config", 2), ("--web-dir", 2)):
+            result = subprocess.run([binary, flag], capture_output=True, timeout=5)
+            if result.returncode != code or result.stdout or not all(
+                name in result.stderr for name in (b"-config", b"-web-dir")
+            ):
+                parser.exit(1, f"{binary} {flag}: unexpected status or usage output\n")
     observations = {name: {} for name in binaries}
     results = {}
     with tempfile.TemporaryDirectory(prefix="ipp-parity-") as directory:
@@ -71,7 +79,7 @@ def main():
                                     cases.routes(peer, group, True)
                                     group("static and CORS", lambda: cases.static(peer))
                                 cases.routes(peer, group, False)
-                                for case in (cases.read, cases.media, cases.cache, cases.shell, cases.transfers, cases.chunks):
+                                for case in (cases.read, cases.access, cases.media, cases.cache, cases.shell, cases.transfers, cases.chunks):
                                     group(case.__name__, lambda: case(peer))
                                 cookies[name] = group("password", lambda: cases.password(peer))
                                 for share in ("busy", "retry", "failed"):
@@ -89,7 +97,7 @@ def main():
                         if len(peers) == 2 and profile == "open":
                             key = (version, profile, prefix, "cookie exchange")
                             results[key] = {}
-                            for name, other in (("go", "rust"), ("rust", "go")):
+                            for name, other in (("candidate", "reference"), ("reference", "candidate")):
                                 peer = peers[name]
                                 peer.context = key
                                 try:
@@ -108,7 +116,7 @@ def main():
             parity = "equal"
             names = {name: {n: v for (ctx, n), v in data.items() if ctx == key}
                      for name, data in observations.items()}
-            diff = difference(names["go"], names["rust"])
+            diff = difference(names["reference"], names["candidate"])
             if diff:
                 parity = diff
                 print(f"DIFF {key} {diff}")
@@ -116,11 +124,11 @@ def main():
                 parity = "incomplete"
         passed = all(v == "pass" for v in verdict.values()) and parity in ("pending", "equal")
         counts["passed" if passed else "failed"] += 1
-        rows.append([*key, verdict["go"], verdict.get("rust", "pending"), parity])
+        rows.append([*key, verdict["candidate"], verdict.get("reference", "not run"), parity])
     if args.matrix:
         with args.matrix.open("w", newline="") as out:
             writer = csv.writer(out, delimiter="\t", lineterminator="\n")
-            writer.writerow(["fixture", "profile", "prefix", "case", "go", "rust", "comparison"])
+            writer.writerow(["fixture", "profile", "prefix", "case", "candidate", "reference", "comparison"])
             writer.writerows(rows)
     print(f"{counts['passed']} passed, {counts['failed']} failed, {len(binaries)} backend(s)")
     return bool(counts["failed"])

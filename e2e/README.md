@@ -104,7 +104,7 @@ When `--with-playwright` is set:
 
 On the **config matrix**, the full gallery suite runs only for `downloads-on-metadata-on`. Other matrix scenarios run `share-proxy-options.spec.ts` only (faster, still validates global gates). Password security Playwright runs on every `--with-playwright` invocation.
 
-**CI:** Go + unit tests on every push/PR. Full e2e is opt-in locally: `./e2e/run.sh --proxy caddy --no-config-cases --playwright-security-only`.
+**CI:** Rust, HTTP contract and frontend checks on main and pull requests. Full e2e is opt-in locally: `./e2e/run.sh --proxy caddy --no-config-cases --playwright-security-only`.
 
 **Note:** Password API routes (`/api/shared-links/me`) are the authoritative gate. The shell security matrix checks cold thumbnail access **before** any unlock. Playwright runs after that matrix (which ends with an authorized thumbnail fetch), so Immich may already serve the same asset URL without a password; UI/API password tests remain in Playwright, thumbnail cold-path in shell only.
 
@@ -155,3 +155,7 @@ Demo URLs:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `E2E_IMAGE_COUNT` | `24` | Number of fake photos to generate/upload |
+
+## Performance comparisons
+
+With the private stack running, pass its network, absolute seed file and candidate image to `scripts/perf/gallery.sh` or `scripts/perf/overhead.sh`. Both accept an optional fourth argument for the baseline image and default to the published Rust v1.20.0. Both benchmarks use the large album from `e2e/scripts/seed-large-album.sh`.

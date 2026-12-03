@@ -119,7 +119,7 @@ class Handler(BaseHTTPRequestHandler):
         elif password and f.version == 2:
             return self.send(400, {"message": "Shared link is not password protected"})
         if path == "/api/shared-links/me":
-            if share == "missing":
+            if share == "missing" or (share == "revoked" and count > 1):
                 return self.send(404, {})
             if share == "error" or (share == "recover" and count == 1):
                 return self.send(503, {})

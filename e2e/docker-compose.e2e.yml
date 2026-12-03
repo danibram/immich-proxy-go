@@ -44,7 +44,6 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-      target: ${IPP_BACKEND:-rust}
     environment:
       IMMICH_URL: http://immich-server:2283
       IPP_PORT: 3000

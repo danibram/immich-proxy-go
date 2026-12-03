@@ -31,6 +31,6 @@ with tempfile.TemporaryDirectory() as directory:
     target = args.target_dir.resolve() if args.target_dir else work / "target"
     if target.is_relative_to(crate):
         raise SystemExit("Use a separate target directory for parity builds")
-    subprocess.run(["cargo", "build", "--locked", "--offline", "--target-dir", str(target)],
+    subprocess.run(["cargo", "build", "--locked", "--target-dir", str(target)],
                    cwd=work, check=True)
     shutil.copy2(target / "debug/immich-public-proxy", args.out)

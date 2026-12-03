@@ -1,5 +1,7 @@
 # Paridad del proxy Go y Rust
 
+Registro histórico de la migración. Los comandos y las rutas de este informe corresponden al [checkout v1.20.0](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/). La arquitectura actual se describe en [ADR-013](../adrs/013-rust-backend.md).
+
 El backend Rust implementa las 41 combinaciones de método y ruta del proxy Go. Ambos binarios sirvieron la misma web. Go sigue siendo el destino Docker predeterminado. Para construir Rust se usa `--target rust`, y para seleccionarlo en el entorno E2E, `IPP_BACKEND=rust`. El proceso Rust habla directamente con Immich. [Backend y contratos](../../proxy-rs/CONTRACT.md) · [Inventario con handlers y pruebas](routes.tsv)
 
 La referencia es el árbol local sobre `bc26405f01bd7c3b81467a3c7fa0bc4c0df0c33b`. La primera toma incluyó 186 archivos de Go, web y plan. Durante las pruebas se incorporaron cambios de otra tarea en la web, entre ellos la demo de la portada. Las imágenes finales usan la toma de las 04:53:49 CET del 3 de diciembre de 2026, con 196 archivos. Los fuentes Go conservan las huellas iniciales. [Huellas iniciales](baseline.sha256) · [Referencia integrada](integrated-baseline.sha256)
@@ -11,7 +13,7 @@ La migración modificó una prueba de galería. En ambos backends la prueba pod�
 | Entorno | Resultado | Evidencia |
 | --- | --- | --- |
 | Router Go y binarios Linux | 25 registros, 41/41 combinaciones públicas. Cada fila pasó con su método, HEAD, OPTIONS y preflight CORS en v2 y v3. | [Rutas](routes.tsv) |
-| Immich controlado en loopback | 408/408 casos coincidieron en Go y Rust. Incluyen permisos, caducidad, caché pública y privada, errores transitorios, reintentos, concurrencia, aislamiento y cancelación. | [Matriz de respuestas](http.tsv) · [Casos y reglas de comparación](../../e2e/parity/README.md) |
+| Immich controlado en loopback | 408/408 casos coincidieron en Go y Rust. Incluyen permisos, caducidad, caché pública y privada, errores transitorios, reintentos, concurrencia, aislamiento y cancelación. | [Matriz de respuestas](http.tsv) · [Casos y reglas de comparación](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/e2e/parity/README.md) |
 | CLI y configuración | Cuatro invocaciones coincidieron en texto y código de salida. Los tres perfiles YAML produjeron las mismas respuestas. Se verificaron alias, datos de petición y ocultación de secretos en el registro. | [CLI y perfiles](cli.tsv) |
 | Immich real con la misma base de datos para los dos proxies | 62/62 comparaciones en v2.7.5 y 62/62 en v3.4.2. Cada backend creó un PNG. Ambos leyeron los bytes originales, identificaron el duplicado y aceptaron la cookie emitida por el otro backend. Se verificaron también galería, EXIF, miniaturas, vídeo parcial, raw, ZIP y archivos de la web. | [Immich v2](real-v2.tsv) · [Immich v3](real-v3.tsv) |
 | Web compilada en Docker | Los 37 archivos tienen los mismos nombres y SHA-256 en las dos imágenes. | [Go](go-web.sha256) · [Rust](rust-web.sha256) |
@@ -27,7 +29,7 @@ En cada matriz de navegador, los perfiles con descargas y metadatos activos ejec
 
 El comparador comprueba estado, redirecciones, cabeceras, contenido JSON y bytes de archivos. En ZIP comprueba orden, nombres, método de compresión y bytes de cada miembro, incluidos nombres repetidos. Verifica los identificadores generados consultando el recurso correspondiente. El orden de campos JSON, el orden de los valores de Vary y el instante de creación del archivo ZIP pueden variar. Los UUID y las imágenes creadas para las pruebas también cambian entre ejecuciones.
 
-La verificación independiente identificó diferencias en HEAD y en el tipo MIME del icono. Al repetirla en Linux se ajustó también el MIME de las fuentes WOFF. La matriz integrada usa los ejecutables Linux extraídos de las imágenes sin cambiar sus listeners. Los binarios Rust del comparador y de Compose tienen el mismo SHA-256. [Verificación independiente](../../e2e/parity/differences.md) · [Correspondencia con los 32 archivos de pruebas Go](../../e2e/parity/go-tests.tsv) · [Versiones e imágenes](versions.txt) · [Huellas del código integrado](source.sha256)
+La verificación independiente identificó diferencias en HEAD y en el tipo MIME del icono. Al repetirla en Linux se ajustó también el MIME de las fuentes WOFF. La matriz integrada usa los ejecutables Linux extraídos de las imágenes sin cambiar sus listeners. Los binarios Rust del comparador y de Compose tienen el mismo SHA-256. [Verificación independiente](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/e2e/parity/differences.md) · [Correspondencia con los 32 archivos de pruebas Go](https://github.com/danibram/immich-proxy-go/tree/v1.20.0/e2e/parity/go-tests.tsv) · [Versiones e imágenes](versions.txt) · [Huellas del código integrado](source.sha256)
 
 ## Diferencias de comportamiento
 

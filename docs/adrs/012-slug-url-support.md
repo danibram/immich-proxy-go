@@ -27,11 +27,7 @@ Support both URL formats with automatic detection:
 
 ### Implementation
 
-**Backend (Go)**
-- `middleware.ExtractShareKey` detects URL prefix (`/s/` vs `/share/`)
-- Stores `KeyType` in request context (`key` or `slug`)
-- All handlers pass `keyType` to Immich client functions
-- Immich client builds URLs with correct query parameter
+The Rust router resolves the URL prefix and stores the value and its kind in `Credentials`. The client sends the corresponding key or slug to Immich. [Router](../../proxy-rs/src/server.rs) · [Upstream client](../../proxy-rs/src/upstream.rs)
 
 **Frontend (SolidJS)**
 - `api.setShareKey(key, type)` accepts share type

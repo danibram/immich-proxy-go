@@ -7,40 +7,27 @@ on:
 
 jobs:
   test-backend:
-    name: Backend (Go)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: proxy
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Go
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: proxy/go.mod
-          cache-dependency-path: proxy/go.sum
-
-      - name: Test
-        run: go test ./... -v
-
-  test-rust:
     name: Backend (Rust)
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.0
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: proxy/go.mod
-          cache-dependency-path: proxy/go.sum
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --manifest-path proxy-rs/Cargo.toml --check
+      - run: cargo clippy --manifest-path proxy-rs/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path proxy-rs/Cargo.toml --locked
-      - name: Compare both HTTP servers with local Immich fixtures
+      - run: cargo build --manifest-path proxy-rs/Cargo.toml --locked
+      - name: Check out the Rust HTTP reference from v1.20.0
+        uses: actions/checkout@v6
+        with:
+          ref: 949906d8588294dca8ff91a2a3b9150ea3bbfef9
+          path: reference
+          sparse-checkout: proxy-rs
+      - name: Check the HTTP contract against Immich v2 and v3 fixtures
         run: |
-          python3 e2e/parity/inventory.py
-          (cd proxy && go build -o "$RUNNER_TEMP/immich-go" ./cmd/server)
-          cargo build --manifest-path proxy-rs/Cargo.toml --locked
-          python3 e2e/parity/run.py --go "$RUNNER_TEMP/immich-go" --rust proxy-rs/target/debug/immich-public-proxy
+          cargo build --locked --manifest-path reference/proxy-rs/Cargo.toml --target-dir "$RUNNER_TEMP/reference-target"
+          python3 e2e/contract/run.py --server proxy-rs/target/debug/immich-public-proxy --reference "$RUNNER_TEMP/reference-target/debug/immich-public-proxy"
 
   test-frontend:
     name: Frontend (Node)

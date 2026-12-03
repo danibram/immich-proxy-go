@@ -30,7 +30,7 @@ Homepage changes go live through GitHub Pages. Publish a new Docker image only w
 ## Change the homepage URL
 
 1. Publish and verify the site at the new URL.
-2. Update `projectHomepageURL` in [main.go](../../proxy/cmd/server/main.go) and update the homepage links in the README and deployment guide.
+2. Update `HOMEPAGE` in [the Rust router](../../proxy-rs/src/server.rs) and update the homepage links in the README and deployment guide.
 3. Publish and deploy a proxy release. Check that `GET /` and `HEAD /` return the new URL in the `Location` header and that `/healthcheck` still returns `200`.
 
 The redirect has a one-hour cache lifetime. Keep the old URL working during that window.
