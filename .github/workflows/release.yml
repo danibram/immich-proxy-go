@@ -73,13 +73,12 @@ jobs:
           echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           echo "version=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Install git-cliff
-        uses: orhun/git-cliff-action@v4
-        with:
-          config: .git-cliff.toml
-          args: --latest --strip header --output RELEASE_NOTES.md
+      - name: Read release notes from the changelog
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v heading="## [$VERSION]" 'index($0, heading) == 1 { release=1; next } release && /^## / { exit } release { print }' CHANGELOG.md > RELEASE_NOTES.md
+          test -s RELEASE_NOTES.md
 
       - name: Append Docker image references
         run: |

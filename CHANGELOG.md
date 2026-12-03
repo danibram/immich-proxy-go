@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.20.0] - 2026-12-03
+
+### Changes
+
+- The published amd64 and arm64 images now run the Rust proxy. Existing album URLs and configuration still work. The Go backend remains available with `docker build --target go .`.
+- The gallery checks access in the background. Visitors can keep browsing while Immich responds. If Immich revokes access, the gallery closes or asks for the album password.
+- Repeated thumbnail and video requests can reuse an access check for up to five minutes. Originals, uploads and ZIP downloads check permissions before serving the request.
+- Multi-photo downloads show progress while the server packages the ZIP and while the browser receives it. A failed transfer appears in the download dialog.
+
 ## [1.19.0] - 2026-12-03
 
 ### Features
