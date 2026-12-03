@@ -50,7 +50,7 @@ describe('UploadModal Component', () => {
   it('is hidden when isOpen is false', () => {
     createRoot((dispose) => {
       const { container } = render(() => <UploadModal isOpen={false} onClose={() => { }} />);
-      expect(container.firstChild).toBeNull();
+      expect(container.querySelector('[data-testid="upload-modal"]')).toBeNull();
       dispose();
     });
   });
@@ -101,6 +101,40 @@ describe('UploadModal Component', () => {
       expect(fileInput.accept).toBe('image/*,video/*');
       dispose();
     });
+  });
+
+  it('shows that it is waiting for the picker and clears the message on cancel', () => {
+    render(() => <UploadModal isOpen={true} onClose={() => {}} />);
+    const browse = screen.getByRole('button', { name: 'Browse files' });
+    const fileInput = document.querySelector('input[type="file"]');
+    if (!fileInput) throw new Error('Missing file input');
+
+    fireEvent.click(browse);
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for files from the picker…');
+    expect(screen.queryByTestId('upload-aggregate')).not.toBeInTheDocument();
+
+    fireEvent(fileInput, new Event('cancel', { bubbles: true }));
+    expect(screen.queryByText('Waiting for files from the picker…')).not.toBeInTheDocument();
+    expect(browse).toBeEnabled();
+    expect(api.uploadAsset).not.toHaveBeenCalled();
+  });
+
+  it('switches from waiting for the picker to preparing a large selection', () => {
+    const { container } = render(() => <UploadModal isOpen={true} onClose={() => {}} />);
+    const fileInput = container.querySelector('input[type="file"]');
+    if (!fileInput) throw new Error('Missing file input');
+    const files = Array.from({ length: 200 }, (_, index) =>
+      new File(['photo'], `photo-${index}.jpg`, { type: 'image/jpeg' })
+    );
+
+    fireEvent.click(screen.getByText('Drag and drop'));
+    expect(screen.getByRole('status')).toHaveTextContent('Waiting for files from the picker…');
+
+    fireEvent.change(fileInput, { target: { files } });
+    expect(screen.queryByText('Waiting for files from the picker…')).not.toBeInTheDocument();
+    expect(screen.getByTestId('upload-count')).toHaveTextContent('0 of 200');
+    expect(screen.getByText('Preparing files…')).toBeInTheDocument();
+    expect(api.uploadAsset).not.toHaveBeenCalled();
   });
 
   it('handles file selection', async () => {

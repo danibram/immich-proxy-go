@@ -4,18 +4,20 @@ import {
   FileImage,
   Film,
   Loader2,
+  Plus,
   RotateCw,
   Upload,
   WifiOff,
   X,
 } from 'lucide-solid';
-import { createSignal, For, onCleanup, Show } from 'solid-js';
+import { createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
 import { captureEvent } from '~/analytics';
 import { api, ApiError, isRetryableUploadError, uploadRetryDelaysMs } from '~/api/client';
 import { t } from '~/i18n';
 import { isUploading, setIsUploading, setSharedLink } from '~/store/share';
 import { FileHasher } from '~/upload/hasher';
+import { isUploadableMediaType } from '~/upload/intake';
 import {
   createChunkedUploader,
   createUploadRouter,
@@ -32,9 +34,16 @@ import {
 } from '~/upload/queue';
 import { coarseEta, ThroughputEstimator, type CoarseEta } from '~/upload/throughput';
 
+export interface UploadModalActions {
+  openPicker: () => void;
+  addFiles: (files: ArrayLike<File>) => void;
+}
+
 interface Props {
   isOpen: boolean;
+  onOpen?: () => void;
   onClose: () => void;
+  ref?: (actions: UploadModalActions | undefined) => void;
 }
 
 // Terminal failures classified for display: the raw response body (which can
@@ -53,6 +62,7 @@ export default function UploadModal(props: Props) {
   // rebuilt on every progress event.
   const [items, setItems] = createStore<UploadQueueItem[]>([]);
   const [isDragging, setIsDragging] = createSignal(false);
+  const [waitingForPicker, setWaitingForPicker] = createSignal(false);
   const [offline, setOffline] = createSignal(false);
   const [lastSummary, setLastSummary] = createSignal<UploadQueueSummary | null>(null);
   const [eta, setEta] = createSignal<CoarseEta | null>(null);
@@ -162,6 +172,10 @@ export default function UploadModal(props: Props) {
   const completedCount = () =>
     items.filter((item) => item.status === 'done' || item.status === 'duplicate').length;
   const failedCount = () => items.filter((item) => isFailed(item.status)).length;
+  const isPreparing = () =>
+    items.some(
+      (item) => item.status === 'pending' || item.status === 'hashing' || item.status === 'checking'
+    );
 
   const etaText = () => {
     const value = eta();
@@ -173,12 +187,11 @@ export default function UploadModal(props: Props) {
 
   // ---- file intake ----
 
-  function addFiles(newFiles: File[]) {
-    const validFiles = newFiles.filter(
-      (file) => file.type.startsWith('image/') || file.type.startsWith('video/')
-    );
+  function addFiles(newFiles: ArrayLike<File>) {
+    const validFiles = Array.from(newFiles).filter((file) => isUploadableMediaType(file.type));
     if (validFiles.length === 0) return;
 
+    props.onOpen?.();
     setLastSummary(null);
     captureEvent('upload_started', { file_count: validFiles.length });
     queue.addFiles(validFiles);
@@ -205,19 +218,28 @@ export default function UploadModal(props: Props) {
     setIsDragging(false);
     const droppedFiles = e.dataTransfer?.files;
     if (droppedFiles) {
-      addFiles(Array.from(droppedFiles));
+      addFiles(droppedFiles);
     }
   }
 
-  function handleFileSelect(e: Event) {
-    const input = e.target as HTMLInputElement;
-    if (input.files) {
-      addFiles(Array.from(input.files));
-      input.value = '';
-    }
+  function openPicker() {
+    if (!inputRef) return;
+    props.onOpen?.();
+    setWaitingForPicker(true);
+    inputRef.click();
   }
+
+  const handleFileSelect: JSX.EventHandler<HTMLInputElement, Event> = (e) => {
+    const input = e.currentTarget;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    setWaitingForPicker(false);
+    if (props.isOpen) addFiles(files);
+  };
 
   // ---- actions ----
+
+  props.ref?.({ openPicker, addFiles });
 
   function retryFailed() {
     setLastSummary(null);
@@ -226,6 +248,7 @@ export default function UploadModal(props: Props) {
 
   function handleClose() {
     if (queue.isActive()) return;
+    setWaitingForPicker(false);
     queue.reset();
     setLastSummary(null);
     props.onClose();
@@ -258,6 +281,7 @@ export default function UploadModal(props: Props) {
   }
 
   onCleanup(() => {
+    props.ref?.(undefined);
     if (typeof window !== 'undefined') {
       window.removeEventListener('offline', goOffline);
       window.removeEventListener('online', goOnline);
@@ -427,126 +451,175 @@ export default function UploadModal(props: Props) {
   };
 
   return (
-    <Show when={props.isOpen}>
-      <div class={`sheet-wrap ${props.isOpen ? 'is-open' : ''}`} data-testid="upload-modal">
-        <div class="sheet-scrim" onClick={handleClose} />
-        <div class="sheet scrollbar-hide">
-          <div class="sheet-grip" />
-          <div class="sheet-head">
-            <h2 class="sheet-title">{t().upload.title}</h2>
-            <button
-              type="button"
-              class="sheet-x"
-              aria-label={t().upload.close}
-              onClick={handleClose}
-              disabled={isUploading()}
-            >
-              <X size={18} />
-            </button>
-          </div>
-
-          <Show when={offline()}>
-            <div class="up-offline" data-testid="upload-offline">
-              <WifiOff size={15} />
-              <span>{t().upload.offlinePaused}</span>
-            </div>
-          </Show>
-
-          <div
-            class={`dropzone ${isDragging() ? 'is-drag' : ''}`}
-            onDragEnter={handleDragEnter}
-            onDragLeave={handleDragLeave}
-            onDragOver={handleDragOver}
-            onDrop={handleDrop}
-            onClick={() => inputRef?.click()}
-            role="button"
-            tabIndex={0}
-          >
-            <FileImage size={28} stroke-width={1.8} />
-            <span class="dz-title">{isDragging() ? t().upload.dropHere : t().upload.dragAndDrop}</span>
-            <span class="dz-sub">{t().upload.photosAndVideos}</span>
-            <button
-              type="button"
-              class="dz-browse"
-              onClick={(e) => {
-                e.stopPropagation();
-                inputRef?.click();
-              }}
-            >
-              {t().upload.browse}
-            </button>
-            <input
-              ref={inputRef}
-              type="file"
-              multiple
-              accept="image/*,video/*"
-              class="hidden"
-              onChange={handleFileSelect}
-            />
-          </div>
-
-          <Show when={items.length > 0}>
-            <div class="up-aggregate" data-testid="upload-aggregate">
-              <div class="up-agg-bar">
-                <div class="up-agg-fill" style={{ width: `${aggregatePercent()}%` }} />
-              </div>
-              <div class="up-agg-meta">
-                <span data-testid="upload-count">
-                  {t().upload.progressCount(settledCount(), items.length)}
-                </span>
-                <Show when={eta() && isUploading()}>
-                  <span data-testid="upload-eta">{etaText()}</span>
+    <>
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*"
+        class="hidden"
+        onChange={handleFileSelect}
+        on:cancel={() => setWaitingForPicker(false)}
+      />
+      <Show when={props.isOpen}>
+        <div class="sheet-wrap" data-testid="upload-modal">
+          <div class="sheet-scrim" onClick={handleClose} />
+          <div class="sheet scrollbar-hide" classList={{ 'is-empty': items.length === 0 }}>
+            <div class="sheet-grip" />
+            <div class="sheet-head">
+              <h2 class="sheet-title">{t().upload.title}</h2>
+              <div class="up-head-actions">
+                <Show when={items.length > 0}>
+                  <button type="button" class="up-add-more" onClick={openPicker}>
+                    <Plus size={16} aria-hidden="true" />
+                    {t().upload.addMore}
+                  </button>
                 </Show>
+                <button
+                  type="button"
+                  class="sheet-x"
+                  aria-label={t().upload.close}
+                  onClick={handleClose}
+                  disabled={isUploading()}
+                >
+                  <X size={18} />
+                </button>
               </div>
             </div>
 
-            <Show when={lastSummary()}>
-              {(summary) => (
-                <div class="up-batch-summary" data-testid="upload-summary">
-                  {[
-                    summary().done > 0 ? t().upload.summaryUploaded(summary().done) : null,
-                    summary().duplicates > 0
-                      ? t().upload.summaryDuplicates(summary().duplicates)
-                      : null,
-                    summary().failed > 0 ? t().upload.summaryFailed(summary().failed) : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
-                </div>
-              )}
+            <Show when={offline()}>
+              <div class="up-offline" data-testid="upload-offline">
+                <WifiOff size={15} />
+                <span>{t().upload.offlinePaused}</span>
+              </div>
             </Show>
 
-            <div class="up-grid">
-              <For each={items}>{(item) => <Tile item={item} />}</For>
-            </div>
+            <Show when={items.length === 0}>
+              <div
+                class="dropzone"
+                classList={{ 'is-drag': isDragging(), 'is-waiting': waitingForPicker() }}
+                onDragEnter={handleDragEnter}
+                onDragLeave={handleDragLeave}
+                onDragOver={handleDragOver}
+                onDrop={handleDrop}
+                onClick={() => {
+                  if (!waitingForPicker()) openPicker();
+                }}
+              >
+                <div role="status">
+                  <Show when={waitingForPicker()}>
+                    <div class="up-picker-message">
+                      <span class="up-picker-icon" aria-hidden="true">
+                        <FileImage size={28} stroke-width={1.8} />
+                        <Loader2 size={64} stroke-width={1.25} class="up-picker-ring up-spin" />
+                      </span>
+                      <strong class="up-picker-title">{t().upload.waitingForPicker}</strong>
+                      <span class="up-picker-detail">{t().upload.waitingForPickerDetail}</span>
+                    </div>
+                  </Show>
+                </div>
+                <Show when={!waitingForPicker()}>
+                  <div class="up-picker-message">
+                    <FileImage size={28} stroke-width={1.8} class="dz-icon" aria-hidden="true" />
+                    <span class="dz-title">
+                      {isDragging() ? t().upload.dropHere : t().upload.dragAndDrop}
+                    </span>
+                    <span class="dz-sub">{t().upload.photosAndVideos}</span>
+                  </div>
+                </Show>
+                <button
+                  type="button"
+                  class="dz-browse"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openPicker();
+                  }}
+                >
+                  {t().upload.browse}
+                </button>
+              </div>
+            </Show>
+            <Show when={items.length > 0}>
+              <div role="status">
+                <Show when={waitingForPicker()}>
+                  <div class="up-picker-compact">
+                    <Loader2 size={16} class="up-spin" aria-hidden="true" />
+                    {t().upload.waitingForPicker}
+                  </div>
+                </Show>
+              </div>
+              <div class="up-aggregate" data-testid="upload-aggregate">
+                <div class="up-agg-meta">
+                  <strong data-testid="upload-count">
+                    {t().upload.progressCount(settledCount(), items.length)}
+                  </strong>
+                  <Show
+                    when={eta() && isUploading()}
+                    fallback={
+                      <Show when={!offline() && isPreparing()}>
+                        <span class="up-agg-preparing" role="status">
+                          <Loader2 size={14} class="up-spin" aria-hidden="true" />
+                          {t().upload.preparingFiles}
+                        </span>
+                      </Show>
+                    }
+                  >
+                    <span data-testid="upload-eta">{etaText()}</span>
+                  </Show>
+                </div>
+                <div class="up-agg-bar">
+                  <div class="up-agg-fill" style={{ width: `${aggregatePercent()}%` }} />
+                </div>
+              </div>
 
-            <div class="up-actions">
-              <Show when={failedCount() > 0 && !isUploading()}>
-                <button
-                  type="button"
-                  class="dz-browse"
-                  style={{ width: '100%' }}
-                  data-testid="upload-retry-failed"
-                  onClick={retryFailed}
-                >
-                  <RotateCw size={14} style={{ 'vertical-align': '-2px', 'margin-right': '6px' }} />
-                  {t().upload.retryFailed(failedCount())}
-                </button>
+              <Show when={lastSummary()}>
+                {(summary) => (
+                  <div class="up-batch-summary" data-testid="upload-summary">
+                    {[
+                      summary().done > 0 ? t().upload.summaryUploaded(summary().done) : null,
+                      summary().duplicates > 0
+                        ? t().upload.summaryDuplicates(summary().duplicates)
+                        : null,
+                      summary().failed > 0 ? t().upload.summaryFailed(summary().failed) : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </div>
+                )}
               </Show>
-              <Show when={completedCount() > 0}>
-                <button
-                  type="button"
-                  class="dz-browse"
-                  style={{ width: '100%' }}
-                  onClick={() => queue.clearCompleted()}
-                >
-                  {t().upload.clearCompleted(completedCount())}
-                </button>
-              </Show>
-            </div>
-          </Show>
+
+              <div class="up-grid">
+                <For each={items}>{(item) => <Tile item={item} />}</For>
+              </div>
+
+              <div class="up-actions">
+                <Show when={failedCount() > 0 && !isUploading()}>
+                  <button
+                    type="button"
+                    class="dz-browse"
+                    style={{ width: '100%' }}
+                    data-testid="upload-retry-failed"
+                    onClick={retryFailed}
+                  >
+                    <RotateCw size={14} style={{ 'vertical-align': '-2px', 'margin-right': '6px' }} />
+                    {t().upload.retryFailed(failedCount())}
+                  </button>
+                </Show>
+                <Show when={completedCount() > 0}>
+                  <button
+                    type="button"
+                    class="dz-browse"
+                    style={{ width: '100%' }}
+                    onClick={() => queue.clearCompleted()}
+                  >
+                    {t().upload.clearCompleted(completedCount())}
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </div>
         </div>
-      </div>
-    </Show>
+      </Show>
+    </>
   );
 }
