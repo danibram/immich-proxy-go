@@ -22,7 +22,7 @@
     "@solidjs/router": "^0.14.0",
     "fflate": "^0.8.3",
     "lucide-solid": "^0.460.0",
-    "posthog-js": "^1.376.4",
+    "posthog-js": "^1.456.2",
     "solid-js": "^1.8.0",
     "thumbhash": "^0.1.1"
   },
