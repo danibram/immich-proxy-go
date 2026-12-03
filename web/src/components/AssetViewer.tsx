@@ -1,8 +1,8 @@
 import { ChevronLeft, ChevronRight, Download, ImageOff, Info, Maximize2, Minimize2, X, ZoomIn, ZoomOut } from 'lucide-solid';
 import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
-import { captureEvent } from '~/analytics';
 import { api } from '~/api/client';
 import type { Asset } from '~/api/types';
+import { useDemoShare, useShareCapture, useShareThumbnail } from '~/demo/context';
 import { t } from '~/i18n';
 import { useViewerCarousel } from '~/hooks/useViewerCarousel';
 import { useViewerZoom } from '~/hooks/useViewerZoom';
@@ -39,6 +39,7 @@ function ViewerSlide(props: {
   interacting?: boolean;
   highQuality?: boolean;
 }) {
+  const thumbnail = useShareThumbnail();
   // The slide loads `preview` (and `fullsize` on zoom, as before) with a
   // retry-once-then-downgrade ladder; while it loads, the small `thumbnail`
   // the grid already put in the browser cache is shown as an instant poster
@@ -49,12 +50,12 @@ function ViewerSlide(props: {
       props.current && props.highQuality
         ? (['fullsize', 'preview', 'thumbnail'] as const)
         : (['preview', 'thumbnail'] as const),
-    urlFor: (size, retry) => api.getThumbnailUrl(props.asset.id, size) + (retry ? '&retry=1' : ''),
+    urlFor: (size, retry) => thumbnail(props.asset.id, size, retry),
     // Carousel slides are reused across navigation (props swap, component
     // persists), so a failed/loaded state must not leak to the next asset.
     key: () => props.asset.id,
   });
-  const posterUrl = () => api.getThumbnailUrl(props.asset.id, 'thumbnail');
+  const posterUrl = () => thumbnail(props.asset.id, 'thumbnail');
   const hashUrl = () => thumbhashToDataURL(props.asset.thumbhash);
 
   return (
@@ -117,7 +118,7 @@ function ViewerSlide(props: {
         <ViewerVideoLayer
           assetId={props.asset.id}
           duration={props.asset.duration}
-          posterUrl={api.getThumbnailUrl(props.asset.id, 'preview')}
+          posterUrl={thumbnail(props.asset.id, 'preview')}
         />
       </Show>
     </div>
@@ -125,6 +126,8 @@ function ViewerSlide(props: {
 }
 
 export default function AssetViewer() {
+  const demo = useDemoShare();
+  const captureEvent = useShareCapture();
   const [showInfo, setShowInfo] = createSignal(false);
   const [stageEl, setStageEl] = createSignal<HTMLDivElement>();
   const [viewerEl, setViewerEl] = createSignal<HTMLDivElement>();
@@ -187,6 +190,10 @@ export default function AssetViewer() {
   }
 
   function requestClose() {
+    if (demo) {
+      closeWithTransition();
+      return;
+    }
     // A pending debounced push firing after the unwind would resurrect a
     // hash entry on a closed viewer.
     cancelPendingHistoryPush();
@@ -309,13 +316,23 @@ export default function AssetViewer() {
     if (!asset?.id || asset.exifInfo || !showMetadata()) return;
     if (detailsRequested.has(asset.id)) return;
     detailsRequested.add(asset.id);
-    api
+    (demo ?? api)
       .getAsset(asset.id)
       .then(mergeAssetDetails)
       .catch(() => undefined);
   });
 
   onMount(() => {
+    if (demo) {
+      const previousFocus = document.activeElement;
+      viewerEl()?.focus({ preventScroll: true });
+      onCleanup(() => {
+        if (previousFocus instanceof HTMLElement && previousFocus.isConnected && viewerEl()?.contains(document.activeElement)) {
+          previousFocus.focus({ preventScroll: true });
+        }
+      });
+      return;
+    }
     window.addEventListener('keydown', handleKeydown);
     const onPopState = (event: PopStateEvent) => {
       const id = assetIdFromHash(window.location.hash);
@@ -363,7 +380,8 @@ export default function AssetViewer() {
   const footSubtitle = () => formatViewerFootSubtitle(current());
 
   return (
-    <div ref={setViewerEl} class="viewer" data-testid="asset-viewer" onClick={requestClose}>
+    <div ref={setViewerEl} class="viewer" data-testid="asset-viewer" onClick={requestClose}
+      tabIndex={demo ? -1 : undefined} onKeyDown={demo ? handleKeydown : undefined}>
       <div class="vw-top" onClick={(e) => e.stopPropagation()}>
         <button type="button" class="vw-btn" aria-label={t().viewer.close} onClick={requestClose}>
           <X size={22} />
@@ -407,7 +425,7 @@ export default function AssetViewer() {
                     // fetch+blob instead of navigating to /original directly,
                     // so hotlink protection (which blocks Sec-Fetch-Dest:
                     // document) does not reject the download.
-                    void saveUrl(api.getOriginalUrl(assetId), current().originalFileName || assetId);
+                    void saveUrl((demo ?? api).getOriginalUrl(assetId), current().originalFileName || assetId);
                   }}
                 >
                   <Download size={22} />

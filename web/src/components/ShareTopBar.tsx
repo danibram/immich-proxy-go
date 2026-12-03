@@ -1,6 +1,6 @@
 import { Check, Download, Plus, SquareCheckBig, X } from 'lucide-solid';
 import { Show, type JSX } from 'solid-js';
-import { captureEvent } from '~/analytics';
+import { useDemoShare, useShareCapture } from '~/demo/context';
 import { t } from '~/i18n';
 import {
   albumName,
@@ -26,17 +26,13 @@ function itemCountLabel() {
   return t().topbar.itemCount(assets().length);
 }
 
-function enterSelectionMode() {
-  captureEvent('selection_mode_enabled', { source: 'header' });
-  setIsSelectionMode(true);
-}
-
 function AlbumIdentity(props: Pick<Props, 'dateRange'>) {
+  const demo = useDemoShare();
   return (
     <div class="tb-id">
       <div class="tb-idtext">
         <h1 class="tb-title" data-testid="album-title">
-          {albumName()}
+          {demo?.albumName() ?? albumName()}
         </h1>
         <div class="tb-meta" data-testid="album-meta">
           {itemCountLabel()}
@@ -51,6 +47,11 @@ function AlbumIdentity(props: Pick<Props, 'dateRange'>) {
 }
 
 function SelectButton() {
+  const captureEvent = useShareCapture();
+  function enterSelectionMode() {
+    captureEvent('selection_mode_enabled', { source: 'header' });
+    setIsSelectionMode(true);
+  }
   return (
     <IconBtn label={t().topbar.select} onClick={enterSelectionMode}>
       <SquareCheckBig size={20} stroke-width={2} />
@@ -59,8 +60,9 @@ function SelectButton() {
 }
 
 function AddPhotosButton(props: { compact: boolean; onClick?: () => void }) {
+  const demo = useDemoShare();
   return (
-    <Show when={canAddPhotos()}>
+    <Show when={canAddPhotos(Boolean(demo))}>
       <button
         type="button"
         class={`tb-tbtn primary ${props.compact ? 'is-compact' : ''}`}
@@ -86,7 +88,7 @@ function IconBtn(props: { label: string; onClick: () => void; children: JSX.Elem
 function BrowseActions(props: Pick<Props, 'wide' | 'onUploadClick'>) {
   return (
     <>
-      <Show when={shareCapabilities().canSelect}>
+      <Show when={shareCapabilities().canDownload}>
         <SelectButton />
       </Show>
       <AddPhotosButton compact={!props.wide} onClick={props.onUploadClick} />
@@ -104,7 +106,7 @@ function SelectActions(props: Pick<Props, 'wide' | 'onDownloadSelected'>) {
       when={props.wide}
       fallback={
         <>
-          <Show when={selectedCount() > 0}>
+          <Show when={shareCapabilities().canDownload && selectedCount() > 0}>
             <IconBtn label={t().topbar.downloadSelected(selectedCount())} onClick={props.onDownloadSelected}>
               <Download size={22} stroke-width={2} />
             </IconBtn>
@@ -115,7 +117,7 @@ function SelectActions(props: Pick<Props, 'wide' | 'onDownloadSelected'>) {
         </>
       }
     >
-      <Show when={selectedCount() > 0}>
+      <Show when={shareCapabilities().canDownload && selectedCount() > 0}>
         <button type="button" class="tb-tbtn" onClick={props.onDownloadSelected}>
           <Download size={18} stroke-width={2} /> {t().topbar.downloadSelected(selectedCount())}
         </button>

@@ -1,6 +1,6 @@
 import { useParams } from '@solidjs/router';
 import { AlertCircle, Images, Upload } from 'lucide-solid';
-import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, onCleanup, onMount, Show, untrack } from 'solid-js';
 import {
   captureEvent,
   getShareRouteTypeFromPath,
@@ -18,9 +18,11 @@ import DownloadProgress from '~/components/DownloadProgress';
 import PasswordPrompt from '~/components/PasswordPrompt';
 import ShareTopBar from '~/components/ShareTopBar';
 import UploadModal, { type UploadModalActions } from '~/components/UploadModal';
+import { useDemoShare, useShareCapture } from '~/demo/context';
 import { useMatchMedia } from '~/hooks/useMatchMedia';
 import {
   assets,
+  closeViewer,
   error,
   getSelectedAssets,
   isLoading,
@@ -45,6 +47,13 @@ import { assetIdFromHash } from '~/utils/viewerDeepLink';
 
 export default function SharePage() {
   const params = useParams();
+  return <ShareExperience shareKey={params.key} />;
+}
+
+export function ShareExperience(props: { shareKey?: string }) {
+  const demo = useDemoShare();
+  const track = useShareCapture();
+  setIsLoading(true);
   const wide = useMatchMedia('(min-width: 820px)');
   const dark = useMatchMedia('(prefers-color-scheme: dark)');
   const [downloadState, setDownloadState] = createSignal(emptyDownloadState());
@@ -58,10 +67,16 @@ export default function SharePage() {
   let dragDepth = 0;
 
   onMount(() => {
-    registerPage('share');
+    if (!demo) registerPage('share');
   });
 
   onCleanup(() => {
+    loadSeq += 1;
+    if (demo) {
+      setSharedLink(null);
+      closeViewer();
+      return;
+    }
     unregisterShareContext();
     unregisterPage();
   });
@@ -72,7 +87,7 @@ export default function SharePage() {
     setCollapsed(el.scrollTop > 44);
   }
 
-  const canDropFiles = () => canAddPhotos() && !selectedAsset();
+  const canDropFiles = () => canAddPhotos(Boolean(demo)) && !selectedAsset();
 
   function handleFileDrag(event: DragEvent) {
     const transfer = event.dataTransfer;
@@ -111,24 +126,26 @@ export default function SharePage() {
     if (canDropFiles()) uploadActions?.addFiles(files);
   }
 
-  async function loadSharedLink(requestKey?: string) {
-    const key = requestKey ?? params.key;
-    if (!key) return;
+  async function loadSharedLink(key = props.shareKey) {
+    if (!demo && !key) return;
 
     const seq = ++loadSeq;
     clearFileDrag();
-    const shareType = window.location.pathname.startsWith('/s/') ? 's' : 'share';
-    api.setShareKey(key, shareType);
+    if (!demo && key) {
+      const shareType = window.location.pathname.startsWith('/s/') ? 's' : 'share';
+      api.setShareKey(key, shareType);
+    }
     setIsLoading(true);
     setError(null);
     setPasswordRequired(false);
     setSharedLink(null);
 
     try {
-      const link = await api.getSharedLink();
-      if (seq !== loadSeq || params.key !== key) return;
+      const link = await (demo ?? api).getSharedLink();
+      if (seq !== loadSeq || props.shareKey !== key) return;
 
       setLoadedSharedLink(link);
+      if (demo) return;
       const count = assets().length;
 
       // Asset hashes are stable deep links. Remove the incoming hash before
@@ -165,16 +182,16 @@ export default function SharePage() {
         show_metadata: link.showMetadata,
       });
     } catch (err) {
-      if (seq !== loadSeq || params.key !== key) return;
+      if (seq !== loadSeq || props.shareKey !== key) return;
 
       if (err instanceof PasswordRequiredError) {
         setPasswordRequired(true);
-        captureEvent('share_password_required', {
+        track('share_password_required', {
           share_route_type: getShareRouteTypeFromPath(window.location.pathname),
         });
       } else {
         setError(err instanceof Error ? err.message : t().share.loadFailed);
-        captureEvent('share_load_failed', {
+        track('share_load_failed', {
           share_route_type: getShareRouteTypeFromPath(window.location.pathname),
         });
       }
@@ -186,19 +203,19 @@ export default function SharePage() {
   }
 
   createEffect(() => {
-    const key = params.key;
-    if (key) {
-      void loadSharedLink(key);
-    }
+    const key = props.shareKey;
+    void untrack(() => loadSharedLink(key));
   });
 
   function runDownload(assetList: Asset[], source: DownloadSource) {
-    void downloadAssets(assetList, source, setDownloadState);
+    void downloadAssets(assetList, source, setDownloadState, { media: demo, track });
   }
 
   return (
     <>
-      <title>{sharedLink()?.album?.albumName || t().share.documentTitleFallback} - Immich Public Proxy</title>
+      <Show when={!demo}>
+        <title>{sharedLink()?.album?.albumName || t().share.documentTitleFallback} - Immich Public Proxy</title>
+      </Show>
 
       <Show when={isLoading()}>
         <div class="share-state">
@@ -249,7 +266,7 @@ export default function SharePage() {
               dateRange={formatAlbumDateRange(assets())}
               wide={wide()}
               collapsed={collapsed()}
-              onUploadClick={() => uploadActions?.openPicker()}
+              onUploadClick={() => demo ? setShowUploadModal(true) : uploadActions?.openPicker()}
               onDownloadSelected={() => runDownload(getSelectedAssets(), 'selection')}
             />
 

@@ -1,5 +1,13 @@
 # Deployment Guide
 
+## Project homepage
+
+The proxy redirects `/` to the [project homepage on GitHub Pages](https://danibram.github.io/immich-proxy-go/).
+Album URLs and `/healthcheck` stay on your proxy. A new homepage visit sends one redirect request to the proxy.
+GitHub Pages serves the page, the sample media, and the interactive demo.
+
+See [Publish the project homepage](homepage.md) to update the page or change its hosting.
+
 ## Docker Deployment
 
 ### Docker Compose

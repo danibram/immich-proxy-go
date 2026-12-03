@@ -1,6 +1,7 @@
 import { Pause, Play, Volume2, VolumeX } from 'lucide-solid';
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { api } from '~/api/client';
+import { useDemoShare } from '~/demo/context';
 import { formatVideoDuration } from '~/utils/viewerFormat';
 
 interface Props {
@@ -17,6 +18,7 @@ function formatSeconds(seconds: number): string {
 }
 
 export default function ViewerVideoLayer(props: Props) {
+  const media = useDemoShare() ?? api;
   const [playing, setPlaying] = createSignal(false);
   const [progress, setProgress] = createSignal(0);
   const [currentTime, setCurrentTime] = createSignal(0);
@@ -156,7 +158,7 @@ export default function ViewerVideoLayer(props: Props) {
         ref={videoRef}
         data-testid="viewer-video"
         class="vw-img"
-        src={api.getVideoUrl(props.assetId)}
+        src={media.getVideoUrl(props.assetId)}
         poster={props.posterUrl}
         controlsList="nodownload"
         playsinline

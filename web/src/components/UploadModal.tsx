@@ -12,8 +12,8 @@ import {
 } from 'lucide-solid';
 import { createSignal, For, onCleanup, Show, type JSX } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
-import { captureEvent } from '~/analytics';
 import { api, ApiError, isRetryableUploadError, uploadRetryDelaysMs } from '~/api/client';
+import { useDemoShare, useShareCapture } from '~/demo/context';
 import { t } from '~/i18n';
 import { isUploading, setIsUploading, setSharedLink } from '~/store/share';
 import { FileHasher } from '~/upload/hasher';
@@ -22,6 +22,7 @@ import {
   createChunkedUploader,
   createUploadRouter,
   UPLOAD_PROCESSING_PROGRESS,
+  type UploadFn,
 } from '~/upload/chunked';
 import { readUploadLimits } from '~/upload/limits';
 import {
@@ -57,6 +58,8 @@ function classifyFailure(error: unknown): UploadFailure {
 }
 
 export default function UploadModal(props: Props) {
+  const demo = useDemoShare();
+  const captureEvent = useShareCapture();
   // Queue snapshots land in a store reconciled by id so tiles keep their DOM
   // (and their <img>) across progress updates — a 200-photo grid must not be
   // rebuilt on every progress event.
@@ -66,7 +69,10 @@ export default function UploadModal(props: Props) {
   const [offline, setOffline] = createSignal(false);
   const [lastSummary, setLastSummary] = createSignal<UploadQueueSummary | null>(null);
   const [eta, setEta] = createSignal<CoarseEta | null>(null);
+  const [sampleState, setSampleState] = createSignal<'idle' | 'loading' | 'failed'>('idle');
   let inputRef: HTMLInputElement | undefined;
+  let disposed = false;
+  let sampleRequest = 0;
 
   const canPreview = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
   const hasher = new FileHasher();
@@ -74,28 +80,30 @@ export default function UploadModal(props: Props) {
 
   // Read once: the proxy injects these limits into the page it served.
   const uploadLimits = readUploadLimits();
-  const uploadFile = createUploadRouter({
-    limits: uploadLimits,
-    single: (file, opts) => api.uploadAsset(file, opts.onProgress, opts.checksum),
-    chunked: createChunkedUploader({
-      chunkSize: uploadLimits.chunkSize,
-      uploadChunk: (request) => api.uploadChunk(request),
-      abort: (uploadId) => api.abortUpload(uploadId),
-      isRetryable: isRetryableUploadError,
-    }),
-  });
+  const uploadFile: UploadFn = demo
+    ? (file, opts) => demo.uploadAsset(file, opts.onProgress, opts.checksum)
+    : createUploadRouter({
+        limits: uploadLimits,
+        single: (file, opts) => api.uploadAsset(file, opts.onProgress, opts.checksum),
+        chunked: createChunkedUploader({
+          chunkSize: uploadLimits.chunkSize,
+          uploadChunk: (request) => api.uploadChunk(request),
+          abort: (uploadId) => api.abortUpload(uploadId),
+          isRetryable: isRetryableUploadError,
+        }),
+      });
 
   const queue = new UploadQueue({
     hashFile: (file) => hasher.hash(file),
     checkExisting: async (files) => {
-      const results = await api.checkUploads(files);
+      const results = await (demo ?? api).checkUploads(files);
       return new Map(results.map((r) => [r.checksum, { exists: r.exists, assetId: r.assetId }]));
     },
     uploadFile,
     classifyFailure,
     isRetryable: isRetryableUploadError,
     retryDelaysMs: uploadRetryDelaysMs,
-    isOnline: () => (typeof navigator !== 'undefined' ? navigator.onLine : true),
+    isOnline: () => Boolean(demo) || typeof navigator === 'undefined' || navigator.onLine,
     onChange: (snapshot) => {
       setItems(reconcile(snapshot, { key: 'id' }));
       setIsUploading(queue.isActive());
@@ -121,8 +129,8 @@ export default function UploadModal(props: Props) {
 
   async function refreshSharedLink() {
     try {
-      const updatedLink = await api.getSharedLink();
-      setSharedLink(updatedLink);
+      const updatedLink = await (demo ?? api).getSharedLink();
+      if (!disposed) setSharedLink(updatedLink);
     } catch {
       // The gallery keeps its previous state; a manual reload recovers.
     }
@@ -248,7 +256,9 @@ export default function UploadModal(props: Props) {
 
   function handleClose() {
     if (queue.isActive()) return;
+    sampleRequest += 1;
     setWaitingForPicker(false);
+    setSampleState('idle');
     queue.reset();
     setLastSummary(null);
     props.onClose();
@@ -273,7 +283,7 @@ export default function UploadModal(props: Props) {
     }
   };
 
-  if (typeof window !== 'undefined') {
+  if (!demo && typeof window !== 'undefined') {
     window.addEventListener('offline', goOffline);
     window.addEventListener('online', goOnline);
     window.addEventListener('beforeunload', guardUnload);
@@ -281,15 +291,31 @@ export default function UploadModal(props: Props) {
   }
 
   onCleanup(() => {
+    disposed = true;
     props.ref?.(undefined);
-    if (typeof window !== 'undefined') {
+    if (!demo && typeof window !== 'undefined') {
       window.removeEventListener('offline', goOffline);
       window.removeEventListener('online', goOnline);
       window.removeEventListener('beforeunload', guardUnload);
     }
     queue.dispose();
     hasher.dispose();
+    if (demo) setIsUploading(false);
   });
+
+  async function addSample() {
+    if (!demo) return;
+    const request = ++sampleRequest;
+    setSampleState('loading');
+    try {
+      const sample = await demo.loadSample();
+      if (disposed || request !== sampleRequest) return;
+      setSampleState('idle');
+      addFiles([sample]);
+    } catch {
+      if (!disposed && request === sampleRequest) setSampleState('failed');
+    }
+  }
 
   function formatFileSize(bytes: number): string {
     const units = ['B', 'KB', 'MB', 'GB'];
@@ -538,6 +564,15 @@ export default function UploadModal(props: Props) {
                   {t().upload.browse}
                 </button>
               </div>
+            </Show>
+            <Show when={demo && items.length === 0 && !waitingForPicker()}>
+              <button type="button" class="dz-browse demo-sample-upload" onClick={addSample}
+                disabled={sampleState() === 'loading'}>
+                {sampleState() === 'loading' ? t().home.demo.loadingSample : t().home.demo.addSample}
+              </button>
+              <Show when={sampleState() === 'failed'}>
+                <p role="alert">{t().home.demo.sampleFailed}</p>
+              </Show>
             </Show>
             <Show when={items.length > 0}>
               <div role="status">

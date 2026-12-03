@@ -68,7 +68,6 @@ export const shareCapabilities = createMemo(() => {
   const count = assets().length;
   return {
     canDownload: allowDownload() && count > 0,
-    canSelect: count > 0,
     canUpload: allowUpload(),
     canShowMetadata: showMetadata(),
     hasAssets: count > 0,

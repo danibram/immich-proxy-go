@@ -1,7 +1,7 @@
 import { Eye, EyeOff, Lock } from 'lucide-solid';
 import { createSignal } from 'solid-js';
-import { captureEvent } from '~/analytics';
 import { api } from '~/api/client';
+import { useDemoShare, useShareCapture } from '~/demo/context';
 import { t } from '~/i18n';
 import { setPasswordRequired } from '~/store/share';
 
@@ -10,6 +10,8 @@ interface Props {
 }
 
 export default function PasswordPrompt(props: Props) {
+  const demo = useDemoShare();
+  const captureEvent = useShareCapture();
   const [password, setPassword] = createSignal('');
   const [showPassword, setShowPassword] = createSignal(false);
   const [isValidating, setIsValidating] = createSignal(false);
@@ -27,7 +29,7 @@ export default function PasswordPrompt(props: Props) {
     setErrorMessage('');
 
     try {
-      await api.validatePassword(password());
+      await (demo ?? api).validatePassword(password());
       captureEvent('share_password_unlock', { success: true });
       setPasswordRequired(false);
       props.onSuccess();

@@ -19,7 +19,7 @@ initAnalytics();
 
 render(
   () => (
-    <Router root={App}>
+    <Router root={App} base={import.meta.env.BASE_URL}>
       <Route path="/" component={HomePage} />
       <Route path="/share/:key/*" component={SharePage} />
       <Route path="/s/:key/*" component={SharePage} />

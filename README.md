@@ -1,6 +1,8 @@
 # Immich Public Proxy
 
-A secure, high-performance proxy server for sharing Immich albums publicly with a modern web interface.
+A lightweight proxy for sharing Immich albums on the web while keeping your Immich server private.
+
+[Visit the project homepage and try the interactive demo](https://danibram.github.io/immich-proxy-go/).
 
 ## URL Formats
 

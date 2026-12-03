@@ -6,6 +6,11 @@ export type DownloadSource = 'header' | 'selection';
 
 export type DownloadStatus = 'starting' | 'processing' | 'ready';
 
+export interface DownloadMedia {
+  getOriginalUrl: typeof api.getOriginalUrl;
+  downloadAsZip: (...args: Parameters<typeof api.downloadAsZip>) => Promise<string | Blob>;
+}
+
 export interface DownloadState {
   isOpen: boolean;
   progress: number;
@@ -37,11 +42,15 @@ function toDownloadStatus(status: string): DownloadStatus {
  */
 export async function saveUrl(url: string, fallbackName: string): Promise<void> {
   const { blob, filename } = await api.fetchDownload(url);
+  saveBlob(blob, filename || fallbackName);
+}
+
+function saveBlob(blob: Blob, filename: string): void {
   const objectUrl = URL.createObjectURL(blob);
   try {
     const a = document.createElement('a');
     a.href = objectUrl;
-    a.download = filename || fallbackName;
+    a.download = filename;
     a.rel = 'noopener';
     document.body.appendChild(a);
     a.click();
@@ -55,11 +64,12 @@ export async function saveUrl(url: string, fallbackName: string): Promise<void> 
 export async function downloadAssets(
   assetList: Asset[],
   source: DownloadSource,
-  onProgress: (state: DownloadState) => void
+  onProgress: (state: DownloadState) => void,
+  { media = api, track = captureEvent }: { media?: DownloadMedia; track?: typeof captureEvent } = {}
 ): Promise<void> {
   if (assetList.length === 0) return;
 
-  captureEvent('download_started', {
+  track('download_started', {
     source,
     asset_count: assetList.length,
     zip: assetList.length > 1,
@@ -68,11 +78,11 @@ export async function downloadAssets(
   if (assetList.length === 1) {
     const asset = assetList[0];
     try {
-      await saveUrl(api.getOriginalUrl(asset.id), asset.originalFileName || asset.id);
-      captureEvent('download_ready', { source, asset_count: 1, zip: false });
+      await saveUrl(media.getOriginalUrl(asset.id), asset.originalFileName || asset.id);
+      track('download_ready', { source, asset_count: 1, zip: false });
     } catch (error) {
       console.error('Failed to download asset:', error);
-      captureEvent('download_failed', { source, asset_count: 1, zip: false });
+      track('download_failed', { source, asset_count: 1, zip: false });
     }
     return;
   }
@@ -80,7 +90,7 @@ export async function downloadAssets(
   onProgress({ isOpen: true, progress: 0, total: assetList.length, status: 'starting', downloadUrl: '' });
 
   try {
-    const downloadUrl = await api.downloadAsZip(
+    const archive = await media.downloadAsZip(
       assetList.map((a) => a.id),
       (progress, total, status) => {
         onProgress({
@@ -92,18 +102,23 @@ export async function downloadAssets(
         });
       }
     );
-    await saveUrl(downloadUrl, 'immich-download.zip');
+    const filename = 'immich-download.zip';
+    if (typeof archive === 'string') {
+      await saveUrl(archive, filename);
+    } else {
+      saveBlob(archive, filename);
+    }
     onProgress({
       isOpen: true,
       progress: assetList.length,
       total: assetList.length,
       status: 'ready',
-      downloadUrl,
+      downloadUrl: typeof archive === 'string' ? archive : '',
     });
-    captureEvent('download_ready', { source, asset_count: assetList.length, zip: true });
+    track('download_ready', { source, asset_count: assetList.length, zip: true });
   } catch (error) {
     console.error('Failed to download ZIP:', error);
-    captureEvent('download_failed', { source, asset_count: assetList.length, zip: true });
+    track('download_failed', { source, asset_count: assetList.length, zip: true });
     onProgress(emptyDownloadState());
   }
 }

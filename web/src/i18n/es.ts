@@ -112,11 +112,33 @@ export const es: Messages = {
       eyebrow: 'Código abierto · Licencia MIT',
       titleLead: 'Comparte tus fotos.',
       titleDim: 'Mantén tu servidor privado.',
-      sub: 'Un proxy seguro y de alto rendimiento que pone una galería web moderna delante de tus álbumes compartidos de Immich — y no expone nada más. Tu instancia de Immich queda a salvo, fuera de alcance.',
+      sub: 'Un proxy ligero para compartir álbumes de Immich en la web y mantener tu servidor privado.',
       viewGithub: 'Ver en GitHub',
-      quickStart: 'Inicio rápido',
-      mockPreview: 'Vista previa de la galería pública del álbum',
-      mockDate: 'Hoy · Lisboa',
+      tryDemo: 'Probar la demo',
+    },
+    demo: {
+      title: 'Prueba un álbum compartido',
+      albumName: 'Fin de semana en Lisboa',
+      modeLabel: 'Modo de la demo',
+      modes: {
+        browse: 'Solo lectura',
+        download: 'Solo lectura con descargas',
+        upload: 'Subida de invitados',
+        locked: 'Con contraseña',
+        empty: 'Álbum vacío',
+      },
+      hints: {
+        browse: 'Abre una foto para recorrer el álbum.',
+        download: 'Abre una foto para descargarla o selecciona varias para guardarlas en un ZIP.',
+        upload: 'Pulsa Añadir fotos para usar una foto de muestra o elegir tus propios archivos.',
+        empty: 'Añade la primera foto al álbum.',
+      },
+      uploadNotice: 'Subida simulada.',
+      uploadPrivacy: 'Los archivos se quedan en este navegador y no se envían a Immich.',
+      passwordHint: 'Para abrir el álbum, escribe',
+      addSample: 'Usar una foto de muestra',
+      loadingSample: 'Cargando foto de muestra…',
+      sampleFailed: 'No se pudo cargar la foto de muestra. Inténtalo de nuevo.',
     },
     features: {
       eyebrow: 'Características',
@@ -151,7 +173,7 @@ export const es: Messages = {
     },
     security: {
       eyebrow: 'Seguro por defecto · Inicio rápido',
-      title: 'Apúntalo a Immich, pon tu URL y listo.',
+      title: 'Conecta el proxy a Immich.',
       lead: 'El proxy se sitúa entre internet y tu servidor, de modo que Immich nunca queda expuesto directamente.',
       items: [
         {
@@ -165,6 +187,10 @@ export const es: Messages = {
         {
           title: 'Protección CORS y anti-hotlink',
           body: 'Lista explícita de orígenes permitidos más bloqueo opcional del acceso directo a la API fuera de la app web.',
+        },
+        {
+          title: 'Permisos de Immich',
+          body: 'Cada enlace conserva los permisos que configuraste en Immich. Puedes aplicar restricciones globales con variables de entorno.',
         },
       ],
       profilesLead: 'Empieza desde un perfil con valores sensatos por defecto:',

@@ -115,11 +115,33 @@ export const en = {
       eyebrow: 'Open source · MIT licensed',
       titleLead: 'Share your photos.',
       titleDim: 'Keep your server private.',
-      sub: 'A secure, high-performance proxy that puts a modern web gallery in front of your shared Immich albums — and exposes nothing else. Your Immich instance stays safely out of reach.',
+      sub: 'A lightweight proxy for sharing Immich albums on the web while keeping your Immich server private.',
       viewGithub: 'View on GitHub',
-      quickStart: 'Quick start',
-      mockPreview: 'Preview of the public album gallery',
-      mockDate: 'Today · Lisbon',
+      tryDemo: 'Try the demo',
+    },
+    demo: {
+      title: 'Try a shared album',
+      albumName: 'Weekend in Lisbon',
+      modeLabel: 'Demo mode',
+      modes: {
+        browse: 'View only',
+        download: 'View and download',
+        upload: 'Guest uploads',
+        locked: 'Password protected',
+        empty: 'Empty album',
+      },
+      hints: {
+        browse: 'Open a photo to browse the album.',
+        download: 'Open a photo to download it or select several to save them as a ZIP.',
+        upload: 'Choose Add photos to try a sample or use your own files.',
+        empty: 'Add the first photo to this album.',
+      },
+      uploadNotice: 'Simulated upload.',
+      uploadPrivacy: 'Files stay in this browser and never reach Immich.',
+      passwordHint: 'To unlock the album, enter',
+      addSample: 'Use a sample photo',
+      loadingSample: 'Loading sample photo…',
+      sampleFailed: 'The sample photo could not be loaded. Try again.',
     },
     features: {
       eyebrow: 'Features',
@@ -154,7 +176,7 @@ export const en = {
     },
     security: {
       eyebrow: 'Secure by default · Quick start',
-      title: 'Point it at Immich, set your URL, go.',
+      title: 'Connect the proxy to Immich.',
       lead: 'The proxy sits between the public internet and your server, so Immich is never exposed directly.',
       items: [
         {
@@ -168,6 +190,10 @@ export const en = {
         {
           title: 'CORS & hotlink protection',
           body: 'Explicit origin allowlist plus optional blocking of direct API access outside the web app.',
+        },
+        {
+          title: 'Immich permissions',
+          body: 'Each share link keeps the permissions you set in Immich. You can apply limits across all shares with environment variables.',
         },
       ],
       profilesLead: 'Start from a profile with sensible defaults:',

@@ -253,7 +253,8 @@ func main() {
 	r.Get("/favicon.svg", staticHandler.ServeHTTP)
 
 	// Landing page (SolidJS app)
-	r.Get("/", staticHandler.ServeIndex)
+	r.Get("/", redirectHomepage)
+	r.Head("/", redirectHomepage)
 
 	// Start server
 	addr := fmt.Sprintf(":%d", cfg.Proxy.Port)
@@ -269,4 +270,12 @@ func main() {
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		logger.Fatal("Server failed", zap.Error(err))
 	}
+}
+
+const projectHomepageURL = "https://danibram.github.io/immich-proxy-go/"
+
+func redirectHomepage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(w, r, projectHomepageURL, http.StatusFound)
 }

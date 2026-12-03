@@ -1,9 +1,8 @@
 import { Check, ImageOff, Play } from 'lucide-solid';
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import type { Accessor } from 'solid-js';
-import { captureEvent } from '~/analytics';
-import { api } from '~/api/client';
 import type { Asset } from '~/api/types';
+import { useShareCapture, useShareThumbnail } from '~/demo/context';
 import { t } from '~/i18n';
 import { formatDuration, groupAssetsByDate } from '~/utils/dateUtils';
 import { createRetryingImage } from '~/utils/imageLoader';
@@ -16,6 +15,7 @@ import {
   isSelectionMode,
   selectAllFromDate,
   selectAsset,
+  shareCapabilities,
   toggleAssetSelection,
 } from '~/store/share';
 import TimelineScrubber from './TimelineScrubber';
@@ -81,9 +81,10 @@ function readMetrics(el: HTMLElement): LayoutMetrics {
  * A remount (scroll away and back) resets everything, as before.
  */
 function Thumb(props: { assetId: string }) {
+  const thumbnail = useShareThumbnail();
   const loader = createRetryingImage({
     sizes: () => ['thumbnail'] as const,
-    urlFor: (size, retry) => api.getThumbnailUrl(props.assetId, size) + (retry ? '&retry=1' : ''),
+    urlFor: (size, retry) => thumbnail(props.assetId, size, retry),
     key: () => props.assetId,
   });
 
@@ -110,6 +111,7 @@ function Thumb(props: { assetId: string }) {
 }
 
 export default function AssetTimeline(props: Props) {
+  const captureEvent = useShareCapture();
   const groupedAssets = createMemo(() => groupAssetsByDate(assets()));
 
   // jsdom/SSR: without ResizeObserver the container can't be measured, so
@@ -361,6 +363,7 @@ export default function AssetTimeline(props: Props) {
   }
 
   function handleAssetLongPress(asset: Asset) {
+    if (!shareCapabilities().canDownload) return;
     if (!isSelectionMode()) {
       captureEvent('selection_mode_enabled', { source: 'long_press' });
     }
