@@ -82,3 +82,28 @@ test('download mode saves a photo and a ZIP containing the selected photos', asy
   expect(entries.get('tram.webp')?.equals(tram)).toBe(true);
   expect(entries.get('alfama.webp')?.equals(alfama)).toBe(true);
 });
+
+test.describe('Homepage language selector', () => {
+  test.use({ locale: 'en-US' });
+
+  test('switches language on demand and persists the choice', async ({ page }) => {
+    await page.goto('./');
+    // Locate by class, not label — the label itself is localized.
+    const selector = page.locator('.landing-lang select');
+    await expect(selector).toBeVisible();
+
+    // Defaults to the detected (English) locale.
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await expect(page.getByRole('link', { name: 'Quick start' }).first()).toBeVisible();
+
+    // Switch to Spanish → copy updates and <html lang> follows.
+    await selector.selectOption('es');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'es');
+    await expect(page.getByRole('link', { name: 'Inicio rápido' }).first()).toBeVisible();
+
+    // Choice survives a reload (persisted to localStorage).
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('lang', 'es');
+    await expect(selector).toHaveValue('es');
+  });
+});
