@@ -1,4 +1,3 @@
-"""Build a local copy of the Rust server that binds to loopback."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -6,7 +5,9 @@ import shutil
 import subprocess
 import tempfile
 
-parser = argparse.ArgumentParser(description=__doc__)
+parser = argparse.ArgumentParser(
+    description="Build a local copy of the Rust server that binds to loopback."
+)
 parser.add_argument("out", type=Path)
 parser.add_argument("--target-dir", type=Path, help="Reuse a separate parity build directory")
 args = parser.parse_args()

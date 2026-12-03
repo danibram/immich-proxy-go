@@ -6,15 +6,12 @@ import { findGroupAt, type TimelineLayout } from './timeline/layout';
 interface Props {
   scrollContainer?: Accessor<HTMLDivElement | undefined>;
   groupedAssets: Accessor<DateGroup[]>;
-  /** Computed timeline geometry — date labels map to exact offsets. */
   layout: Accessor<TimelineLayout>;
-  /** Offset of the layout box inside the scroll container's content. */
   layoutTop: Accessor<number>;
 }
 
 const PADDING_TOP = 40;
 const PADDING_BOTTOM = 96;
-/** A group is "current" once its top is within this many px of the viewport top. */
 const GROUP_TOP_BIAS = 150;
 
 export default function TimelineScrubber(props: Props) {
@@ -55,10 +52,6 @@ export default function TimelineScrubber(props: Props) {
     });
   }
 
-  /**
-   * The date group at a given container scrollTop, straight from the
-   * computed layout — no DOM scans, exact offsets.
-   */
   function getGroupAtScrollTop(scrollTop: number): DateGroup | undefined {
     const containerRef = getScrollContainer();
     const shape = props.layout();
@@ -116,9 +109,6 @@ export default function TimelineScrubber(props: Props) {
       });
 
       if (isDrag && scrollContainer) {
-        // Teleport freely: the gallery derives its render window from
-        // scrollTop and defers image loads while the position is jumping,
-        // so no per-move throttling is needed here.
         scrollContainer.scrollTop = targetScrollTop;
       }
     }
@@ -228,11 +218,6 @@ export default function TimelineScrubber(props: Props) {
             <span class="scrub-grip" />
           </div>
         </div>
-        {/* While dragging, shield the whole viewport from hit-testing: the
-            gallery is scrolling fast under the cursor, and without this the
-            browser recomputes :hover (thumb-veil fades) on every frame,
-            which janks the scrub. Mounted only during the drag, so idle
-            clicks on photos are never intercepted. */}
         <Show when={isDragging()}>
           <div class="scrub-drag-shield" />
         </Show>

@@ -47,11 +47,6 @@ function setTransitionName(element: HTMLElement | null | undefined) {
   };
 }
 
-/**
- * Finds the mounted gallery element that participates in the shared-photo
- * transition. Keeping this selector here makes the transition module the
- * owner of the DOM contract instead of coupling the viewer to gallery markup.
- */
 export function findGalleryTransitionTarget(
   assetId: string,
   root: ParentNode = document
@@ -63,22 +58,11 @@ export function findGalleryTransitionTarget(
   return null;
 }
 
-/**
- * Runs a gallery/viewer state change as a shared-element transition.
- *
- * The latest requested state update is always performed. Superseded updates
- * become no-ops; unsupported browsers and visitors who prefer reduced motion
- * get the same behavior without animation.
- */
 export function runViewerTransition(options: ViewerTransitionOptions): void {
   const transitionDocument = document as ViewTransitionDocument;
   const startViewTransition = transitionDocument.startViewTransition;
   const sequence = ++transitionSequence;
 
-  // Starting a new View Transition does not cancel the old update callback:
-  // the browser can invoke both callbacks asynchronously and out of order.
-  // Clean the old session first, then make its eventual callback a stale
-  // no-op so only the newest user intent can mutate application state.
   if (activeTransition) {
     activeTransition.cleanup();
     activeTransition.transition.skipTransition();
@@ -106,9 +90,6 @@ export function runViewerTransition(options: ViewerTransitionOptions): void {
 
   try {
     const transition = startViewTransition.call(transitionDocument, () => {
-      // The old snapshot has been captured. Remove the name from the old DOM
-      // before rendering the destination so it cannot collide with the new
-      // element's shared transition name.
       restoreOldElement();
       if (sequence !== transitionSequence) return;
       updateRan = true;
@@ -118,8 +99,6 @@ export function runViewerTransition(options: ViewerTransitionOptions): void {
     });
 
     const session: ActiveTransition = { transition, cleanup };
-    // `ready` rejects when a browser skips a visual transition (for example,
-    // a capture conflict). The state update still succeeds by design.
     void transition.ready.catch(() => undefined);
     void transition.updateCallbackDone.catch(() => undefined);
     if (sequence !== transitionSequence) {

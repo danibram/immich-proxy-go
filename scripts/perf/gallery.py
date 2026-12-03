@@ -1,4 +1,3 @@
-"""Measure four readers opening a locally seeded gallery through one proxy."""
 import concurrent.futures
 import hashlib
 import http.client

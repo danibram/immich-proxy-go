@@ -25,7 +25,7 @@ We still validate:
 - Share link expiration (double-check)
 - Asset not trashed (filter from responses)
 
-Media requests carry the current share credentials to Immich. ZIP jobs also check that the requested assets belong to the share before serving the archive. [Media](../../proxy-rs/src/media.rs) · [ZIP authorization](../../proxy-rs/src/download.rs)
+Media requests carry the current share credentials to Immich. ZIP jobs also check that the requested assets belong to the share before serving the archive. [Media](../../proxy-rs/src/share/media.rs) · [ZIP authorization](../../proxy-rs/src/download.rs)
 
 ## Consequences
 ### Positive

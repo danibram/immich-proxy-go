@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Asset, Duration, Timestamp};
-use crate::upstream::ApiError;
+use crate::immich::ApiError;
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]

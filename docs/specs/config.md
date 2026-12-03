@@ -96,7 +96,7 @@ Proxy config does not include a global `allow_upload` switch; `security.max_uplo
 | `security.chunked_upload_enabled` | bool | `true` | `IPP_SECURITY_CHUNKED_UPLOAD_ENABLED` | Accept chunked uploads (see below) |
 | `security.upload_chunk_size` | int | `50` | `IPP_SECURITY_UPLOAD_CHUNK_SIZE` | Chunk size in MB; must stay under the smallest body cap on the path (max 95) |
 | `security.max_chunked_upload_size` | int | `2048` | `IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE` | Largest file (MB) a chunked upload may declare |
-| `security.upload_spool_dir` | string | `""` | `IPP_SECURITY_UPLOAD_SPOOL_DIR` | Chunk spool directory; empty uses `<temp dir>/ipp-upload-spool`, wiped on startup |
+| `security.upload_spool_dir` | string | `""` | `IPP_SECURITY_UPLOAD_SPOOL_DIR` | Temporary upload directory, default `<temp dir>/ipp-upload-spool`. On startup the proxy removes recognized sessions. Unrelated files prevent it from opening the spool |
 | `security.max_upload_sessions` | int | `20` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS` | Live chunked sessions across all shares |
 | `security.max_upload_sessions_per_share` | int | `0` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS_PER_SHARE` | Live chunked sessions for one share (`0` derives a fair fraction of the instance cap) |
 | `security.upload_session_ttl` | duration | `2h` | `IPP_SECURITY_UPLOAD_SESSION_TTL` | Idle lifetime of a chunked session before its chunks are deleted |

@@ -1,8 +1,3 @@
-# Profile: read-only
-# Goal: public viewing with conservative defaults.
-# Note: Uploads are controlled by Immich shared-link settings (allowUpload),
-# not by a global proxy flag.
-
 immich:
   url: "http://immich:2283"
 

@@ -1,4 +1,3 @@
-"""Measure reused HTTP connections against a private seeded Immich v3 instance."""
 import hashlib
 import http.client
 import json
@@ -51,7 +50,6 @@ def read(conn, host):
 
 
 def album_walk(conn):
-    # Immich v3 returns the album header and the timeline columns on separate endpoints.
     def get(path, **params):
         query = urlencode({"key": key, **params})
         conn.request("GET", f"{path}?{query}", headers={"x-immich-share-key": key, "Accept-Encoding": "identity"})

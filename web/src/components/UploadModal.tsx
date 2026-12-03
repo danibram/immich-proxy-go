@@ -21,7 +21,6 @@ import { isUploadableMediaType } from '~/upload/intake';
 import {
   createChunkedUploader,
   createUploadRouter,
-  UPLOAD_PROCESSING_PROGRESS,
   type UploadFn,
 } from '~/upload/chunked';
 import { readUploadLimits } from '~/upload/limits';
@@ -47,8 +46,6 @@ interface Props {
   ref?: (actions: UploadModalActions | undefined) => void;
 }
 
-// Terminal failures classified for display: the raw response body (which can
-// be a full HTML error page) must never reach the UI.
 function classifyFailure(error: unknown): UploadFailure {
   if (error instanceof ApiError) {
     if (error.status === 413) return { kind: 'too-large' };
@@ -59,10 +56,8 @@ function classifyFailure(error: unknown): UploadFailure {
 
 export default function UploadModal(props: Props) {
   const demo = useDemoShare();
+  const client = api;
   const captureEvent = useShareCapture();
-  // Queue snapshots land in a store reconciled by id so tiles keep their DOM
-  // (and their <img>) across progress updates — a 200-photo grid must not be
-  // rebuilt on every progress event.
   const [items, setItems] = createStore<UploadQueueItem[]>([]);
   const [isDragging, setIsDragging] = createSignal(false);
   const [waitingForPicker, setWaitingForPicker] = createSignal(false);
@@ -78,17 +73,16 @@ export default function UploadModal(props: Props) {
   const hasher = new FileHasher();
   const estimator = new ThroughputEstimator();
 
-  // Read once: the proxy injects these limits into the page it served.
   const uploadLimits = readUploadLimits();
   const uploadFile: UploadFn = demo
-    ? (file, opts) => demo.uploadAsset(file, opts.onProgress, opts.checksum)
+    ? (file, opts) => demo.uploadAsset(file, opts)
     : createUploadRouter({
         limits: uploadLimits,
-        single: (file, opts) => api.uploadAsset(file, opts.onProgress, opts.checksum),
+        single: (file, opts) => client.uploadAsset(file, opts),
         chunked: createChunkedUploader({
           chunkSize: uploadLimits.chunkSize,
-          uploadChunk: (request) => api.uploadChunk(request),
-          abort: (uploadId) => api.abortUpload(uploadId),
+          uploadChunk: (request) => client.uploadChunk(request),
+          abort: (uploadId) => client.abortUpload(uploadId),
           isRetryable: isRetryableUploadError,
         }),
       });
@@ -96,7 +90,7 @@ export default function UploadModal(props: Props) {
   const queue = new UploadQueue({
     hashFile: (file) => hasher.hash(file),
     checkExisting: async (files) => {
-      const results = await (demo ?? api).checkUploads(files);
+      const results = await (demo ?? client).checkUploads(files);
       return new Map(results.map((r) => [r.checksum, { exists: r.exists, assetId: r.assetId }]));
     },
     uploadFile,
@@ -132,15 +126,10 @@ export default function UploadModal(props: Props) {
       const updatedLink = await (demo ?? api).getSharedLink();
       if (!disposed) setSharedLink(updatedLink);
     } catch {
-      // The gallery keeps its previous state; a manual reload recovers.
     }
   }
 
-  // ---- aggregate progress (byte-weighted) ----
-
   function updateEta(snapshot: UploadQueueItem[]) {
-    // ETA covers bytes that actually travel: duplicates are excluded (they
-    // cost zero bytes), failed files are out of the race.
     let uploaded = 0;
     let remaining = 0;
     for (const item of snapshot) {
@@ -193,8 +182,6 @@ export default function UploadModal(props: Props) {
     return t().upload.etaHours(value.value);
   };
 
-  // ---- file intake ----
-
   function addFiles(newFiles: ArrayLike<File>) {
     const validFiles = Array.from(newFiles).filter((file) => isUploadableMediaType(file.type));
     if (validFiles.length === 0) return;
@@ -204,8 +191,6 @@ export default function UploadModal(props: Props) {
     captureEvent('upload_started', { file_count: validFiles.length });
     queue.addFiles(validFiles);
   }
-
-  // ---- dropzone handlers ----
 
   function handleDragEnter(e: DragEvent) {
     e.preventDefault();
@@ -245,8 +230,6 @@ export default function UploadModal(props: Props) {
     if (props.isOpen) addFiles(files);
   };
 
-  // ---- actions ----
-
   props.ref?.({ openPicker, addFiles });
 
   function retryFailed() {
@@ -264,11 +247,7 @@ export default function UploadModal(props: Props) {
     props.onClose();
   }
 
-  // ---- environment listeners ----
-
   const goOffline = () => {
-    // Don't start new uploads; whatever is in flight rides on. Failures that
-    // arrive while offline are parked, never marked failed.
     setOffline(true);
     queue.pause();
   };
@@ -330,14 +309,6 @@ export default function UploadModal(props: Props) {
 
   const Tile = (tileProps: { item: UploadQueueItem }) => {
     const item = tileProps.item;
-    // Preview ownership is tile-local: the object URL is created with the
-    // tile and revoked when it unmounts (remove, clear, close). Tiles are
-    // reconciled by id, so identity is stable across progress updates.
-    // Videos get the icon placeholder: decoding a frame is not worth the
-    // memory on big batches. Chrome can't decode HEIC — that <img> errors
-    // out, flips `broken`, and renders the placeholder tile. Safari decodes
-    // HEIC natively and never errors. Per-file feature detection, not UA
-    // sniffing.
     const previewUrl =
       canPreview && item.file.type.startsWith('image/')
         ? URL.createObjectURL(item.file)
@@ -439,7 +410,7 @@ export default function UploadModal(props: Props) {
               when={
                 item.status === 'uploading' &&
                 (item.attempt ?? 1) <= 1 &&
-                item.progress < UPLOAD_PROCESSING_PROGRESS
+                !item.forwarding
               }
             >
               <span class="up-status">{Math.round(item.progress)}%</span>
@@ -448,15 +419,14 @@ export default function UploadModal(props: Props) {
               when={
                 item.status === 'uploading' &&
                 (item.attempt ?? 1) > 1 &&
-                item.progress < UPLOAD_PROCESSING_PROGRESS
+                !item.forwarding
               }
             >
               <span class="up-status is-retry" data-testid="upload-retrying">
                 {t().upload.retrying(item.attempt ?? 1, item.maxAttempts ?? item.attempt ?? 1)}
               </span>
             </Show>
-            {/* All chunks landed; the proxy is now streaming the file to Immich. */}
-            <Show when={item.status === 'uploading' && item.progress >= UPLOAD_PROCESSING_PROGRESS}>
+            <Show when={item.status === 'uploading' && item.forwarding}>
               <span class="up-status" data-testid="upload-processing">
                 {t().upload.processing}
               </span>

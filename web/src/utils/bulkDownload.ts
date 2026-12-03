@@ -27,13 +27,6 @@ export const emptyDownloadState = (): DownloadState => ({
   downloadUrl: '',
 });
 
-/**
- * Save a proxied URL to disk. We fetch it as a blob (Sec-Fetch-Dest: empty)
- * and click a synthetic <a download>, instead of window.open()-ing the URL.
- * A direct navigation sends Sec-Fetch-Dest: document, which hotlink
- * protection rejects with "Direct access not allowed" — so window.open
- * breaks every download on shares that enable it.
- */
 export async function saveUrl(
   url: string,
   fallbackName: string,
@@ -54,7 +47,6 @@ function saveBlob(blob: Blob, filename: string): void {
     a.click();
     a.remove();
   } finally {
-    // Revoke on the next tick so the browser has started the download.
     setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
   }
 }

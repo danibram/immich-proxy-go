@@ -1,4 +1,3 @@
-"""Measure ZIP retention using the ordinary server clock in each Linux image."""
 import argparse
 from pathlib import Path
 import tempfile
@@ -36,6 +35,8 @@ def measure(binary):
 
 
 print("backend\tfile_at_595s\tfirst_404_seconds\tstatus_after\tfile_after\tremaining_files", flush=True)
-parser = argparse.ArgumentParser(description=__doc__)
+parser = argparse.ArgumentParser(
+    description="Measure ZIP retention using the ordinary server clock in each Linux image."
+)
 parser.add_argument("--server", type=Path, required=True)
 print(measure(parser.parse_args().server.resolve()))

@@ -2,13 +2,15 @@
 
 El binario acepta `-config` y `-web-dir`, también con doble guion. Lee la configuración y sirve los archivos compilados de la galería SolidJS. El único servicio al que delega operaciones del álbum es Immich.
 
+[Diagrama del dominio y flujos de autorización](../docs/architecture.md)
+
 | Módulo | Responsabilidad |
 | --- | --- |
 | `server`, `middleware`, `request_log` | Seleccionan el método y la ruta, aplican límites, compresión y cabeceras, y registran la petición. |
 | `config`, `static_files` | Cargan YAML y variables de entorno. Sirven los archivos y preparan el HTML con la configuración del operador. |
-| `auth`, `upstream` | Verifican las cookies del proxy y envían a Immich la clave o el slug con sus credenciales. Gestionan el token de Immich v3. |
-| `model`, `read`, `timeline` | Decodifican las respuestas de Immich, reconstruyen álbumes v3 y preparan las respuestas públicas con los permisos del enlace. |
-| `media`, `og` | Sirven miniaturas, originales, vídeo y raw. El HTML de cada enlace recibe las etiquetas OpenGraph que permiten sus credenciales. |
+| `share`, `share::credentials` | Verifican las credenciales de la petición, aplican la política de transferencias y construyen la vista pública. |
+| `immich` | Envía las peticiones con credenciales del enlace, gestiona el token v3, decodifica las respuestas y reconstruye los álbumes. |
+| `share::read`, `share::media`, `og` | Sirven datos del enlace, miniaturas, originales, vídeo y raw. El HTML de cada enlace recibe las etiquetas OpenGraph que permiten sus credenciales. |
 | `download` | Valida la selección, prepara los archivos, publica el progreso y entrega el ZIP. |
 | `upload` | Comprueba duplicados, transmite subidas y administra el espacio, las cuotas y la cancelación de sesiones por fragmentos. |
 

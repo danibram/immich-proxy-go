@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/scripts/lib.sh"
+
 COMPOSE_FILE="${COMPOSE_FILE:-e2e/docker-compose.e2e.yml}"
 PROXY_MODE="caddy"
 KEEP_UP="false"
@@ -137,8 +139,7 @@ run_scenario() {
     exit 1
   fi
 
-  # shellcheck disable=SC1091
-  source "$seed_file"
+  load_seed_file "$seed_file"
 
   for target in "${test_targets[@]}"; do
     IFS='|' read -r proxy_name base_url host_url <<<"${target}"
@@ -191,8 +192,7 @@ run_scenario() {
       (
         cd web
         set -a
-        # shellcheck disable=SC1091
-        source "${seed_file}"
+        load_seed_file "${seed_file}"
         export E2E_EXTERNAL_BASE_URL="${host_url}"
         export E2E_SCENARIO="${scenario_name}"
         set +a
@@ -207,10 +207,6 @@ run_scenario() {
   echo "[e2e] Override-off share key: ${OVERRIDE_OFF_SHARE_KEY:-n/a}"
 }
 
-# Chunked-upload case: a reverse proxy (caddy-chunked) with a 2 MB request-body
-# cap stands in for Cloudflare's edge limit. A file above the cap fails as one
-# POST but succeeds chunked, and lands in Immich with the right checksum. Runs
-# only under caddy (it needs the size-limited Caddy site).
 run_chunked_upload_case() {
   echo "[e2e] Chunked-upload case: recreating the proxy with a 1 MB chunk size"
   IPP_OPTIONS_ALLOW_DOWNLOAD="true" \
@@ -237,13 +233,9 @@ else
 fi
 
 if [[ -f "$seed_file" ]]; then
-  # shellcheck disable=SC1091
-  source "$seed_file"
+  load_seed_file "$seed_file"
 fi
 
-# Downloads must survive hotlink protection (the app fetches blobs; it must not
-# window.open() asset URLs, which send Sec-Fetch-Dest: document and get 403'd).
-# Recreate the proxy with hotlink on and run the dedicated download spec.
 if [[ "${WITH_PLAYWRIGHT}" == "true" && "${PLAYWRIGHT_SECURITY_ONLY}" != "true" ]]; then
   echo "[e2e] Recreating proxy with hotlink protection enabled"
   IPP_OPTIONS_ALLOW_DOWNLOAD="true" IPP_SECURITY_HOTLINK_PROTECTION="true" \
@@ -254,15 +246,13 @@ if [[ "${WITH_PLAYWRIGHT}" == "true" && "${PLAYWRIGHT_SECURITY_ONLY}" != "true" 
     (
       cd web
       set -a
-      # shellcheck disable=SC1091
-      source "${seed_file}"
+      load_seed_file "${seed_file}"
       export E2E_EXTERNAL_BASE_URL="${host_url}"
       export E2E_HOTLINK_PROTECTION="true"
       set +a
       npx playwright test e2e/share-download-hotlink.spec.ts --project=chromium --workers=1
     )
   done
-  # Restore the default (hotlink off) proxy so a --keep-up stack behaves normally.
   IPP_OPTIONS_ALLOW_DOWNLOAD="true" IPP_SECURITY_HOTLINK_PROTECTION="false" \
     "${compose[@]}" "${profiles[@]}" up -d --force-recreate proxy >/dev/null 2>&1 || true
 fi

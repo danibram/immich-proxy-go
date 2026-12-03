@@ -1,35 +1,20 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Chunked-upload e2e: prove WHY the feature exists and that it works end to end.
-#
-# The reverse proxy in front (caddy-chunked) caps request bodies at 2 MB, the
-# stand-in for Cloudflare's free 100 MB edge limit. A file larger than the cap:
-#   1. fails as one POST /assets  -> the proxy layer (Caddy) answers 413,
-#   2. succeeds chunked           -> each piece is under the cap, the proxy
-#      reassembles it and forwards it to Immich.
-# Then the asset is downloaded back through the share and its SHA-1 is compared
-# to the fixture's, proving it landed byte-for-byte with the declared checksum.
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
 BASE_URL="${BASE_URL:?BASE_URL is required}"
 SEED_FILE="${SEED_FILE:-/runtime/seed.env}"
-# Must match the proxy's IPP_SECURITY_UPLOAD_CHUNK_SIZE (1 MB) for this pass.
 CHUNK_BYTES="${CHUNK_BYTES:-1048576}"
-# Must be below the fixture size and match caddy-chunked's request_body max_size.
 CADDY_MAX_BYTES="${CADDY_MAX_BYTES:-2097152}"
 
 log() { printf '[chunked-e2e] %s\n' "$*"; }
 die() { printf '[chunked-e2e][error] %s\n' "$*" >&2; exit 1; }
 
 [[ -f "${SEED_FILE}" ]] || die "missing seed file ${SEED_FILE}"
-# shellcheck disable=SC1090
-source "${SEED_FILE}"
+load_seed_file "${SEED_FILE}"
 
-# The override-on share is created with allowUpload=true by the seed step.
 SHARE_KEY="${OVERRIDE_ON_SHARE_KEY:?OVERRIDE_ON_SHARE_KEY missing from seed}"
 
 wait_for_proxy() {
@@ -45,9 +30,6 @@ wait_for_proxy() {
 FIXTURE="/tmp/chunked-fixture.png"
 
 generate_fixture() {
-  # Full-frame noise as a lossless PNG barely compresses, so it is reliably a
-  # few MB, above the 2 MB Caddy cap and needing several 1 MB chunks. A flat
-  # test pattern would compress well below the cap.
   ffmpeg -y -hide_banner -loglevel error \
     -f lavfi -i "color=c=gray:s=1200x1200:duration=1" \
     -vf "format=rgb24,noise=alls=100:allf=u" \
@@ -69,7 +51,6 @@ assert_single_shot_rejected() {
     -F "fileCreatedAt=${now_iso}" \
     -F "fileModifiedAt=${now_iso}" \
     "${BASE_URL}/share/${SHARE_KEY}/api/assets")"
-  # Caddy returns 413 (Payload Too Large) once the body passes max_size.
   if [[ "${status}" != "413" ]]; then
     cat /tmp/single.out >&2 || true
     die "single-shot upload of a ${FIXTURE_SIZE}-byte file should be rejected by the body cap, got ${status}"
@@ -78,7 +59,8 @@ assert_single_shot_rejected() {
 }
 
 upload_chunked() {
-  local upload_id="up-e2e-$(date -u +%s)-$RANDOM"
+  local upload_id
+  upload_id="up-e2e-$(date -u +%s)-$RANDOM"
   local total="${FIXTURE_SIZE}"
   local num_chunks=$(( (total + CHUNK_BYTES - 1) / CHUNK_BYTES ))
   (( num_chunks >= 2 )) || die "expected a multi-chunk upload, computed ${num_chunks}"
@@ -130,8 +112,6 @@ upload_chunked() {
 }
 
 assert_checksum_round_trip() {
-  # Pull the stored original back through the share and compare SHA-1s. This
-  # proves the reassembled bytes Immich kept match the fixture exactly.
   local attempt status dl_sha1
   for attempt in $(seq 1 30); do
     status="$(curl -sS -o /tmp/downloaded.bin -w '%{http_code}' \

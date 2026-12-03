@@ -12,7 +12,6 @@ function hasPostHogMetaTags(): boolean {
   return metaContent('ipp-posthog-enabled') !== undefined;
 }
 
-/** PostHog SDK options from proxy-injected meta tags (config.yaml). */
 export function readPostHogConfig(): PostHogConfig {
   if (!hasPostHogMetaTags()) {
     return {
@@ -31,7 +30,6 @@ export function readPostHogConfig(): PostHogConfig {
   };
 }
 
-/** True when the proxy injected active PostHog (enabled with api key). */
 export function isPostHogAllowed(): boolean {
   if (metaContent('ipp-posthog-enabled') !== 'true') {
     return false;

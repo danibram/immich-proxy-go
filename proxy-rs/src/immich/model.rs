@@ -8,7 +8,7 @@ use serde::{
 use serde_json::Value;
 use std::borrow::Cow;
 
-use crate::upstream::ApiError;
+use crate::immich::ApiError;
 
 #[derive(Clone, Serialize)]
 #[serde(transparent)]
@@ -205,7 +205,10 @@ impl SharedLink {
     }
 
     pub(crate) fn expired(&self) -> bool {
-        crate::expired_at(self.expires_at.as_ref().map(|t| t.0.as_ref()))
+        self.expires_at
+            .as_ref()
+            .and_then(|t| DateTime::parse_from_rfc3339(&t.0).ok())
+            .is_some_and(|t| t < chrono::Utc::now())
     }
 
     pub(crate) fn redact(&mut self) {

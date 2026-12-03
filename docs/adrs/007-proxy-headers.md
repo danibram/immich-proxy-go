@@ -12,7 +12,7 @@ When proxying responses from Immich, we need to:
 ## Decision
 Use an **allowlist** approach instead of blocklist:
 
-The media handler forwards content type, length, disposition, encoding, range, range support, last-modified time and ETag. [Media response headers](../../proxy-rs/src/media.rs)
+The media handler forwards content type, length, disposition, encoding, range, range support, last-modified time and ETag. [Media response headers](../../proxy-rs/src/share/media.rs)
 
 This automatically excludes:
 - Hop-by-hop headers: `Connection`, `Transfer-Encoding`, `Upgrade`, etc.

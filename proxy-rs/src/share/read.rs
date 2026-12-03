@@ -1,65 +1,12 @@
 use axum::{
     body::to_bytes,
     extract::Request,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, header},
     response::Response,
 };
 use serde_json::{Value, json};
 
-use crate::{
-    App, Credentials, error, model,
-    upstream::{ApiError, Operation},
-    valid_uuid,
-};
-
-pub(crate) async fn asset_info(
-    app: &App,
-    c: &Credentials,
-    id: &str,
-) -> Result<model::Asset, ApiError> {
-    let resp = app
-        .upstream
-        .request(
-            Operation::GetApi,
-            &format!("/api/assets/{id}"),
-            c,
-            &[],
-            HeaderMap::new(),
-            None,
-        )
-        .await?;
-    match resp.status() {
-        StatusCode::OK => model::decode(resp.json().await.map_err(|_| ApiError::Internal)?),
-        StatusCode::UNAUTHORIZED => Err(ApiError::Password),
-        StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
-            Err(ApiError::Asset)
-        }
-        _ => Err(ApiError::Internal),
-    }
-}
-
-pub use crate::timeline::album;
-
-fn apply_options(link: &mut model::SharedLink, app: &App) {
-    let opts = &app.config.options;
-    link.zoom_quality = if link.allow_download && opts.max_zoom_quality == "fullsize" {
-        "fullsize"
-    } else {
-        "preview"
-    }
-    .into();
-    link.show_metadata &= opts.show_metadata;
-    link.allow_download &= opts.allow_download;
-    link.download_quality = download_quality(app).into();
-}
-
-pub(crate) fn download_quality(app: &App) -> &str {
-    match app.config.options.max_download_quality.as_str() {
-        "preview" => "preview",
-        "fullsize" => "fullsize",
-        _ => "original",
-    }
-}
+use crate::{App, error, immich::ApiError, share::Credentials, valid_uuid};
 
 pub(crate) fn stale_cookie(
     mut response: Response,
@@ -99,12 +46,11 @@ pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
             .as_ref()
             .map(|a| a.id.as_str())
             .filter(|id| !id.is_empty())
-        && let Ok(details) = album(&app, &creds, id).await
+        && let Ok(details) = app.upstream.album(&creds, id).await
     {
         link.album = Some(details);
     }
-    apply_options(&mut link, &app);
-    link.redact();
+    let link = link.into_public_view(&app.config.options);
     stale_cookie(crate::json(200, &link), &c, dropped)
 }
 
@@ -119,7 +65,7 @@ pub async fn asset(app: App, c: Credentials, _req: Request, id: &str) -> Respons
     let response = if link.expired() {
         error(410, "Shared link has expired")
     } else {
-        match asset_info(&app, &creds, id).await {
+        match app.upstream.asset_info(&creds, id).await {
             Ok(mut asset) => {
                 asset.redact(app.config.options.show_metadata && link.show_metadata);
                 crate::json(200, &asset)
@@ -171,7 +117,7 @@ pub async fn password(app: App, mut c: Credentials, req: Request) -> Response {
     c.password = password;
     match app.upstream.load(&c).await {
         Ok(_) => {
-            let signed = crate::sign(&app.secret, &c.password);
+            let signed = super::credentials::sign(&app.secret, &c.password);
             let secure_attr = if secure { "; Secure" } else { "" };
             let cookie = format!(
                 "immich-share-password={signed}; Path={}; Max-Age=86400; HttpOnly{secure_attr}; SameSite=Strict",
@@ -192,6 +138,7 @@ pub async fn password(app: App, mut c: Credentials, req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::immich::model;
 
     #[test]
     fn public_link_scrubs_album_and_individual_assets() {

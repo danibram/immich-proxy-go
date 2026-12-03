@@ -1,4 +1,3 @@
-"""Run the HTTP contract with isolated Immich fixtures and an optional reference binary."""
 import argparse
 from collections import Counter
 import contextlib
@@ -30,7 +29,9 @@ def difference(left, right, path="response"):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Run the HTTP contract with isolated Immich fixtures and an optional reference binary."
+    )
     parser.add_argument("--server", required=True, type=Path, help="Rust binary under test")
     parser.add_argument("--reference", type=Path, help="Released Rust binary to compare")
     parser.add_argument("--matrix", type=Path, help="Write the result for each case as TSV")

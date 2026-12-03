@@ -2,19 +2,19 @@ use axum::http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 
 use crate::{
-    App, Credentials,
-    model::{self, bucket::Bucket},
-    upstream::{ApiError, Operation, ShareReadError},
+    immich::Upstream,
+    immich::model::{self, bucket::Bucket},
+    immich::{ApiError, Operation, ShareReadError},
+    share::Credentials,
 };
 
 async fn get<T: serde::de::DeserializeOwned>(
-    app: &App,
+    upstream: &Upstream,
     c: &Credentials,
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<T, ShareReadError> {
-    let response = app
-        .upstream
+    let response = upstream
         .request(Operation::GetApi, path, c, query, HeaderMap::new(), None)
         .await?;
     if response.status() != StatusCode::OK {
@@ -36,7 +36,7 @@ async fn get<T: serde::de::DeserializeOwned>(
 }
 
 async fn fetch_album(
-    app: &App,
+    upstream: &Upstream,
     c: &Credentials,
     album_id: &str,
 ) -> Result<model::Album, ShareReadError> {
@@ -46,21 +46,26 @@ async fn fetch_album(
         time_bucket: Option<String>,
     }
 
-    let raw = get(app, c, &format!("/api/albums/{album_id}"), &[]).await?;
+    let raw = get(upstream, c, &format!("/api/albums/{album_id}"), &[]).await?;
     let mut album: model::Album = model::decode(raw)?;
     if album.asset_count <= 0 || album.assets.as_ref().is_some_and(|a| !a.is_empty()) {
         return Ok(album);
     }
 
-    let buckets: Option<Vec<Option<BucketRef>>> =
-        get(app, c, "/api/timeline/buckets", &[("albumId", album_id)]).await?;
+    let buckets: Option<Vec<Option<BucketRef>>> = get(
+        upstream,
+        c,
+        "/api/timeline/buckets",
+        &[("albumId", album_id)],
+    )
+    .await?;
     let mut assets = Vec::new();
     for bucket in buckets.unwrap_or_default() {
         let month = bucket
             .and_then(|bucket| bucket.time_bucket)
             .unwrap_or_default();
         let columns: Bucket = get(
-            app,
+            upstream,
             c,
             "/api/timeline/bucket",
             &[("albumId", album_id), ("timeBucket", &month)],
@@ -72,12 +77,18 @@ async fn fetch_album(
     Ok(album)
 }
 
-pub async fn album(app: &App, c: &Credentials, album_id: &str) -> Result<model::Album, ApiError> {
-    let result = match fetch_album(app, c, album_id).await {
-        Err(ShareReadError::StalePassword) => {
-            fetch_album(app, &c.without_password(), album_id).await
-        }
-        result => result,
-    };
-    result.map_err(ShareReadError::into_api_error)
+impl Upstream {
+    pub(crate) async fn album(
+        &self,
+        c: &Credentials,
+        album_id: &str,
+    ) -> Result<model::Album, ApiError> {
+        let result = match fetch_album(self, c, album_id).await {
+            Err(ShareReadError::StalePassword) => {
+                fetch_album(self, &c.without_password(), album_id).await
+            }
+            result => result,
+        };
+        result.map_err(ShareReadError::into_api_error)
+    }
 }

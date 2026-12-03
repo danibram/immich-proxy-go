@@ -27,7 +27,7 @@ Support both URL formats with automatic detection:
 
 ### Implementation
 
-The Rust router resolves the URL prefix and stores the value and its kind in `Credentials`. The client sends the corresponding key or slug to Immich. [Router](../../proxy-rs/src/server.rs) · [Upstream client](../../proxy-rs/src/upstream.rs)
+The Rust router resolves the URL prefix and stores the value and its kind in `Credentials`. The client sends the corresponding key or slug to Immich. [Router](../../proxy-rs/src/server.rs) · [Upstream client](../../proxy-rs/src/immich/mod.rs)
 
 **Frontend (SolidJS)**
 - `api.setShareKey(key, type)` accepts share type

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   api,
+  openShareApi,
   ApiError,
   isRetryableUploadError,
   PasswordRequiredError,
@@ -12,8 +13,7 @@ describe('ApiClient', () => {
 
   beforeEach(() => {
     vi.stubGlobal('fetch', mockFetch);
-    // Reset share key
-    api.setShareKey('test-key');
+    openShareApi('test-key');
   });
 
   afterEach(() => {
@@ -21,11 +21,14 @@ describe('ApiClient', () => {
     vi.resetAllMocks();
   });
 
-  describe('setShareKey', () => {
-    it('should set the share key', () => {
-      api.setShareKey('my-key');
-      expect(api.getShareKey()).toBe('my-key');
-    });
+  it('keeps a ZIP job on its original link when the visitor opens another', async () => {
+    const client = openShareApi('old');
+    mockFetch.mockImplementationOnce(async () => {
+      openShareApi('new', 's');
+      return Response.json({ jobId: 'job' });
+    }).mockResolvedValueOnce(Response.json({ status: 'ready', total: 2 }));
+    await expect(client.downloadAsZip(['a','b'])).resolves.toBe('/share/old/api/download/jobs/job/file');
+    expect(mockFetch.mock.calls[1][0]).toBe('/share/old/api/download/jobs/job');
   });
 
   it('reports ZIP bytes while the response is still open', async () => {
@@ -160,7 +163,7 @@ describe('ApiClient', () => {
 
   describe('URL generators', () => {
     beforeEach(() => {
-      api.setShareKey('my-share-key');
+      openShareApi('my-share-key');
     });
 
     it('should generate correct thumbnail URL', () => {
@@ -190,8 +193,6 @@ describe('ApiClient', () => {
   });
 });
 
-// Minimal scripted XMLHttpRequest for upload tests: records open/send/abort
-// and lets each test drive progress/load/error/timeout events by hand.
 class MockXHREmitter {
   private listeners: Record<string, Array<(e: unknown) => void>> = {};
   addEventListener(type: string, fn: (e: unknown) => void) {
@@ -272,7 +273,7 @@ describe('uploadAsset (single attempt)', () => {
     MockXHR.instances = [];
     vi.stubGlobal('XMLHttpRequest', MockXHR);
     vi.useFakeTimers();
-    api.setShareKey('test-key');
+    openShareApi('test-key');
   });
 
   afterEach(() => {
@@ -286,7 +287,7 @@ describe('uploadAsset (single attempt)', () => {
 
   it('resolves on a 2xx response and reports progress', async () => {
     const onProgress = vi.fn();
-    const promise = api.uploadAsset(makeFile(), onProgress);
+    const promise = api.uploadAsset(makeFile(), { onProgress });
     const xhr = MockXHR.instances[0];
 
     expect(xhr.method).toBe('POST');
@@ -308,7 +309,7 @@ describe('uploadAsset (single attempt)', () => {
   });
 
   it('sends x-immich-checksum when a checksum is provided', async () => {
-    const promise = api.uploadAsset(makeFile(), undefined, 'a'.repeat(40));
+    const promise = api.uploadAsset(makeFile(), { checksum: 'a'.repeat(40) });
     const xhr = MockXHR.instances[0];
 
     expect(xhr.requestHeaders['x-immich-checksum']).toBe('a'.repeat(40));
@@ -326,12 +327,24 @@ describe('uploadAsset (single attempt)', () => {
   });
 
   it('passes the duplicate short-circuit response through as a success', async () => {
-    // Immich answers 200 {status:"duplicate"} from the checksum header
-    // before consuming the body — a success, not an error.
-    const promise = api.uploadAsset(makeFile(), undefined, 'b'.repeat(40));
+    const promise = api.uploadAsset(makeFile(), { checksum: 'b'.repeat(40) });
     MockXHR.instances[0].respond(200, JSON.stringify({ id: 'asset-dup', status: 'duplicate' }));
 
     await expect(promise).resolves.toEqual({ id: 'asset-dup', status: 'duplicate' });
+  });
+
+  it('waits for Immich after sending a single completing chunk', async () => {
+    const onBodySent = vi.fn();
+    const result = api.uploadChunk({ uploadId: 'upload-1', start: 0, total: 3, chunk: new Blob(['abc']), onBodySent });
+    const xhr = MockXHR.instances[0];
+    expect(xhr.requestHeaders['content-range']).toBe('bytes 0-2/3');
+    expect(xhr.timeout).toBe(900_000);
+    xhr.upload.emit('load');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onBodySent).toHaveBeenCalledOnce();
+    expect(xhr.abortCalls).toBe(0);
+    xhr.respond(201, JSON.stringify({ id: 'asset' }));
+    await expect(result).resolves.toEqual({ id: 'asset' });
   });
 
   it('aborts via the watchdog when no progress arrives for 30s', async () => {
@@ -352,7 +365,6 @@ describe('uploadAsset (single attempt)', () => {
     const xhr = MockXHR.instances[0];
     const result = expect(promise).rejects.toBeInstanceOf(UploadStalledError);
 
-    // Progress at t=29s pushes the deadline to t=59s.
     await vi.advanceTimersByTimeAsync(29_000);
     xhr.progress(10, 100);
     await vi.advanceTimersByTimeAsync(29_999);

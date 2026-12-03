@@ -5,23 +5,18 @@ import { api, ApiError } from '~/api/client';
 import { setIsUploading } from '~/store/share';
 import UploadModal from './UploadModal';
 
-// Mock the API surface but keep the real error classes: the modal classifies
-// failures with `instanceof ApiError` and isRetryableUploadError.
 vi.mock('~/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('~/api/client')>();
   return {
     ...actual,
     api: {
       uploadAsset: vi.fn(),
-      // Default: nothing exists upstream — files proceed to upload.
       checkUploads: vi.fn(async () => []),
       getSharedLink: vi.fn(),
     },
   };
 });
 
-// Shared-link stub for tests that let an upload finish (the modal refreshes
-// the link on settle).
 function mockLink() {
   vi.mocked(api.getSharedLink).mockResolvedValue({
     id: 'link-1',
@@ -37,13 +32,8 @@ function mockLink() {
 describe('UploadModal Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    // clearAllMocks keeps implementations; restore the default "nothing
-    // exists upstream" so a test that stubbed duplicates can't leak into the
-    // next one.
     vi.mocked(api.checkUploads).mockImplementation(async () => []);
     setIsUploading(false);
-    // The queue reads its retry schedule through the localStorage test hook;
-    // tests that shrink it must not leak into the next one.
     localStorage.removeItem('ipp:upload-retry-delays-ms');
   });
 
@@ -147,16 +137,13 @@ describe('UploadModal Component', () => {
 
       const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
 
-      // Create a mock file
       const file = new File(['test'], 'photo.jpg', { type: 'image/jpeg' });
 
-      // Trigger file selection
       Object.defineProperty(fileInput, 'files', {
         value: [file],
       });
       fireEvent.change(fileInput);
 
-      // Should show the file in the list
       await waitFor(() => {
         expect(screen.getByText('photo.jpg')).toBeInTheDocument();
       });
@@ -171,7 +158,6 @@ describe('UploadModal Component', () => {
 
       const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
 
-      // Create a mock text file (should be filtered out)
       const textFile = new File(['test'], 'document.txt', { type: 'text/plain' });
       const imageFile = new File(['test'], 'photo.jpg', { type: 'image/jpeg' });
 
@@ -180,7 +166,6 @@ describe('UploadModal Component', () => {
       });
       fireEvent.change(fileInput);
 
-      // Only the image should be added
       await waitFor(() => {
         expect(screen.getByText('photo.jpg')).toBeInTheDocument();
         expect(screen.queryByText('document.txt')).not.toBeInTheDocument();
@@ -193,11 +178,10 @@ describe('UploadModal Component', () => {
   it('shows upload progress', async () => {
     const mockUpload = vi.mocked(api.uploadAsset);
 
-    // Capture the progress callback so the test can drive it.
     let progressCallback: ((progress: number) => void) | undefined;
-    mockUpload.mockImplementation((file, onProgress) => {
-      progressCallback = onProgress;
-      return new Promise(() => { }); // Never resolves during test
+    mockUpload.mockImplementation((file, options) => {
+      progressCallback = options?.onProgress;
+      return new Promise(() => { });
     });
 
     await createRoot(async (dispose) => {
@@ -211,12 +195,10 @@ describe('UploadModal Component', () => {
       });
       fireEvent.change(fileInput);
 
-      // Wait for upload to start
       await waitFor(() => {
         expect(mockUpload).toHaveBeenCalled();
       });
 
-      // Simulate progress and verify the tile renders it.
       progressCallback!(50);
       await waitFor(() => {
         expect(screen.getByText('50%')).toBeInTheDocument();
@@ -250,8 +232,6 @@ describe('UploadModal Component', () => {
 
       await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
 
-      // Files added mid-flight join the pool (which runs uploads in
-      // parallel) without waiting for the first file to finish.
       Object.defineProperty(fileInput, 'files', {
         value: [new File(['second'], 'second.jpg', { type: 'image/jpeg' })],
         configurable: true,
@@ -271,8 +251,6 @@ describe('UploadModal Component', () => {
     const mockUpload = vi.mocked(api.uploadAsset);
     const mockCheck = vi.mocked(api.checkUploads);
 
-    // Answer the dedupe check with "exists" for whatever checksum the modal
-    // computed — the modal must then upload zero bytes for that file.
     mockCheck.mockImplementation(async (files) =>
       files.map((f) => ({ ...f, exists: true, assetId: 'asset-existing' }))
     );
@@ -319,11 +297,9 @@ describe('UploadModal Component', () => {
       fireEvent.change(fileInput);
 
       await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
-      // SHA-1("abc") — the modal hashed the file and passed the checksum to
-      // both the dedupe check and the upload.
       const expected = 'a9993e364706816aba3e25717850c26c9cd0d89d';
       expect(mockCheck).toHaveBeenCalledWith([{ name: 'photo.jpg', checksum: expected }]);
-      expect(mockUpload.mock.calls[0][2]).toBe(expected);
+      expect(mockUpload.mock.calls[0][1]?.checksum).toBe(expected);
 
       dispose();
     });
@@ -352,16 +328,12 @@ describe('UploadModal Component', () => {
       });
       fireEvent.change(fileInput);
 
-      // Both files must have been attempted: the failure of the first one
-      // must not freeze the queue.
       await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(2));
       await waitFor(() => {
         expect(screen.getByText('Too large')).toBeInTheDocument();
         expect(screen.getByText('Clear completed (1)')).toBeInTheDocument();
       });
-      // The raw response body never reaches the UI.
       expect(screen.queryByText(/File too large/)).not.toBeInTheDocument();
-      // The completed upload still refreshes the shared link.
       expect(api.getSharedLink).toHaveBeenCalled();
 
       dispose();
@@ -370,11 +342,8 @@ describe('UploadModal Component', () => {
 
   it('shows the retrying state while the queue waits out a transient failure', async () => {
     const mockUpload = vi.mocked(api.uploadAsset);
-    // Two retries via the localStorage tunable the queue composes with.
     localStorage.setItem('ipp:upload-retry-delays-ms', '10,10');
 
-    // Attempt 1 fails transiently; attempt 2 stays in flight so the
-    // "Retrying (2/3)…" label is stable to assert.
     mockUpload
       .mockRejectedValueOnce(new ApiError(503, 'Unavailable'))
       .mockImplementation(() => new Promise(() => { }));
@@ -402,7 +371,7 @@ describe('UploadModal Component', () => {
     const mockUpload = vi.mocked(api.uploadAsset);
 
     mockUpload
-      .mockRejectedValueOnce(new ApiError(400, 'Bad request')) // permanent: no auto-retry
+      .mockRejectedValueOnce(new ApiError(400, 'Bad request'))
       .mockResolvedValueOnce({ id: 'asset-1' });
     mockLink();
 
@@ -465,14 +434,12 @@ describe('UploadModal Component', () => {
 });
 
 describe('File Size Formatting', () => {
-  // Test the formatFileSize function indirectly through the component
   it('shows file size correctly', async () => {
     await createRoot(async (dispose) => {
       const { container } = render(() => <UploadModal isOpen={true} onClose={() => { }} />);
 
       const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
 
-      // Create a 1MB file
       const fileContent = new Array(1024 * 1024).fill('x').join('');
       const file = new File([fileContent], 'large.jpg', { type: 'image/jpeg' });
 
@@ -482,7 +449,6 @@ describe('File Size Formatting', () => {
       fireEvent.change(fileInput);
 
       await waitFor(() => {
-        // Should show the file size
         expect(screen.getByText(/MB/)).toBeInTheDocument();
       });
 

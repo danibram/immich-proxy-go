@@ -18,7 +18,6 @@ describe('AdaptiveConcurrencyPolicy', () => {
     const policy = new AdaptiveConcurrencyPolicy();
     expect(policy.canStart([], large)).toBe(true);
     expect(policy.canStart([large], large)).toBe(false);
-    // Small files still flow around a large one.
     expect(policy.canStart([large], small)).toBe(true);
     expect(policy.canStart([large, small], small)).toBe(true);
   });
@@ -26,13 +25,12 @@ describe('AdaptiveConcurrencyPolicy', () => {
   it('drops toward 1 after consecutive retryable failures', () => {
     const policy = new AdaptiveConcurrencyPolicy();
     policy.noteRetryableFailure();
-    expect(policy.concurrency).toBe(3); // one failure is noise
+    expect(policy.concurrency).toBe(3);
     policy.noteRetryableFailure();
-    expect(policy.concurrency).toBe(2); // two in a row: back off
+    expect(policy.concurrency).toBe(2);
     policy.noteRetryableFailure();
     policy.noteRetryableFailure();
     expect(policy.concurrency).toBe(1);
-    // Never below 1.
     policy.noteRetryableFailure();
     policy.noteRetryableFailure();
     expect(policy.concurrency).toBe(1);
@@ -48,7 +46,6 @@ describe('AdaptiveConcurrencyPolicy', () => {
 
   it('recovers concurrency after consecutive successes', () => {
     const policy = new AdaptiveConcurrencyPolicy();
-    // Down to 1.
     for (let i = 0; i < 4; i++) policy.noteRetryableFailure();
     expect(policy.concurrency).toBe(1);
     policy.noteSuccess();
@@ -58,7 +55,6 @@ describe('AdaptiveConcurrencyPolicy', () => {
     policy.noteSuccess();
     policy.noteSuccess();
     expect(policy.concurrency).toBe(3);
-    // Never above max.
     policy.noteSuccess();
     policy.noteSuccess();
     expect(policy.concurrency).toBe(3);

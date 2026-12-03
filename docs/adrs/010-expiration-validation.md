@@ -7,7 +7,7 @@ Accepted
 Immich shared links can have an expiration date. While Immich validates this server-side, we add a double-check for defense in depth.
 
 ## Decision
-The proxy checks the expiration time on the shared link. Reading an expired link returns HTTP 410. [Shared link handler](../../proxy-rs/src/read.rs)
+The proxy checks the expiration time on the shared link. Reading an expired link returns HTTP 410. [Shared link handler](../../proxy-rs/src/share/read.rs)
 
 Applied to:
 - `GetSharedLink`

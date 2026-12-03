@@ -12,7 +12,9 @@ use reqwest::{Body, Client, RequestBuilder};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::{Credentials, error, model};
+pub(crate) mod model;
+mod timeline;
+use crate::{error, share::Credentials};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApiError {
@@ -170,6 +172,31 @@ const HOUR: Duration = Duration::from_secs(3600);
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 
 impl Upstream {
+    pub(crate) async fn asset_info(
+        &self,
+        c: &Credentials,
+        id: &str,
+    ) -> Result<model::Asset, ApiError> {
+        let resp = self
+            .request(
+                Operation::GetApi,
+                &format!("/api/assets/{id}"),
+                c,
+                &[],
+                HeaderMap::new(),
+                None,
+            )
+            .await?;
+        match resp.status() {
+            StatusCode::OK => model::decode(resp.json().await.map_err(|_| ApiError::Internal)?),
+            StatusCode::UNAUTHORIZED => Err(ApiError::Password),
+            StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+                Err(ApiError::Asset)
+            }
+            _ => Err(ApiError::Internal),
+        }
+    }
+
     pub fn new(base: &str) -> Result<Self, reqwest::Error> {
         let client = || {
             Client::builder()

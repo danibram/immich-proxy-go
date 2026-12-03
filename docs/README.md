@@ -26,6 +26,7 @@ docs/
 - [Deployment Guide](specs/deployment.md)
 
 ### For Developers
+- [Domain architecture and diagrams](architecture.md)
 - [Rust backend and web responsibilities](adrs/013-rust-backend.md)
 - [HTTP contract tests](../e2e/contract/README.md)
 - [API Specification](specs/api.md)

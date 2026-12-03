@@ -14,7 +14,6 @@ import {
 describe('Date Utils', () => {
   describe('formatDateLabel', () => {
     beforeEach(() => {
-      // Mock current date to 2024-01-20
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2024-01-20T12:00:00Z'));
     });
@@ -37,7 +36,6 @@ describe('Date Utils', () => {
       const date = new Date('2024-01-15T10:00:00Z');
       const result = formatDateLabel(date);
       expect(result).toContain('15');
-      // Check for either English or Spanish month name (locale-dependent)
       expect(result.toLowerCase()).toMatch(/january|enero/);
     });
 
@@ -67,7 +65,7 @@ describe('Date Utils', () => {
 
     it('groups assets by date', () => {
       const groups = groupAssetsByDate(assets);
-      expect(groups.length).toBe(3); // 3 different dates
+      expect(groups.length).toBe(3);
     });
 
     it('sorts groups by date descending (newest first)', () => {
@@ -87,7 +85,6 @@ describe('Date Utils', () => {
       const groups = groupAssetsByDate(assets);
       const jan15Group = groups.find(g => g.date === '2024-01-15')!;
 
-      // 14:00 should come before 10:00
       expect(jan15Group.assets[0].id).toBe('a2');
       expect(jan15Group.assets[1].id).toBe('a1');
     });
@@ -97,7 +94,7 @@ describe('Date Utils', () => {
       const jan16Group = groups[0];
 
       expect(jan16Group.year).toBe(2024);
-      expect(jan16Group.month).toBe(0); // January = 0
+      expect(jan16Group.month).toBe(0);
       expect(jan16Group.day).toBe(16);
     });
 

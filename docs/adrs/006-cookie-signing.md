@@ -9,7 +9,7 @@ Password-protected shares need to store the password client-side to avoid re-pro
 ## Decision
 Sign password cookies using HMAC-SHA256:
 
-The cookie contains the password and its HMAC-SHA256 signature, both encoded with padded URL-safe Base64 and separated by a period. [Cookie signing and verification](../../proxy-rs/src/auth.rs)
+The cookie contains the password and its HMAC-SHA256 signature, both encoded with padded URL-safe Base64 and separated by a period. [Cookie signing and verification](../../proxy-rs/src/share/credentials.rs)
 
 Cookie attributes:
 - `HttpOnly: true` - Prevents JavaScript access

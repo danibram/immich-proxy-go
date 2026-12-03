@@ -187,6 +187,7 @@ The HTTP contract uses local Immich v2 and v3 fixtures. The Compose suite runs a
 
 ## Documentation
 
+- [Domain architecture and diagrams](docs/architecture.md)
 - [API Specification](docs/specs/api.md)
 - [Configuration Reference](docs/specs/config.md)
 - [Deployment Guide](docs/specs/deployment.md)

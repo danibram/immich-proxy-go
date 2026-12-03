@@ -4,23 +4,10 @@ import { isIntegrationE2E, seed } from './helpers/env';
 import { openShareByKey } from './helpers/share';
 import { getUploadFixture } from './helpers/uploadFixtures';
 
-// Fault-injection specs for the upload pipeline, born from a production
-// incident: a family on bad hotel wifi had an upload stall forever, which
-// froze the whole sequential queue. The client now aborts stalled uploads
-// via a progress watchdog and retries transient failures with backoff,
-// while permanent failures (413, ...) surface immediately and never block
-// the next file.
-
-// Shrink the client's watchdog/backoff (localStorage test hooks read by
-// web/src/api/client.ts) so a "stall" costs ~1.5s instead of 30s, and the
-// retrying label stays visible long enough to assert (2s backoff).
 const STALL_MS = 1_500;
 const RETRY_DELAYS_MS = '2000,2000';
 
 function uniquePngFile(name: string) {
-  // Trailing random bytes (after IEND) keep the PNG decodable while giving
-  // every test file a unique checksum, so Immich's server-side dedupe of
-  // earlier spec runs can't turn our 201s into duplicate responses.
   const fixture = getUploadFixture('long', 'png');
   return {
     name,
@@ -60,7 +47,6 @@ test.describe('Upload resilience', () => {
       if (route.request().method() !== 'POST') return route.fallback();
       uploadPosts += 1;
       if (uploadPosts === 1) {
-        // Stall: never answer. The client watchdog must abort this attempt.
         stalledRoutes.push(route);
         return;
       }
@@ -72,16 +58,13 @@ test.describe('Upload resilience', () => {
       .locator('input[type="file"]')
       .setInputFiles([uniquePngFile('stall-first.png'), uniquePngFile('stall-second.png')]);
 
-    // The watchdog abort schedules a retry: the UI must say so honestly.
     await expect(page.getByTestId('upload-retrying')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('upload-retrying')).toHaveText('Retrying (2/3)…');
 
-    // Retry of file 1 succeeds and the queue moves on to file 2.
     await expect(page.getByText('Clear completed (2)')).toBeVisible({ timeout: 30_000 });
-    expect(uploadPosts).toBe(3); // stalled attempt + successful retry + second file
+    expect(uploadPosts).toBe(3);
     await expect(page.getByTestId('upload-retry-failed')).toHaveCount(0);
 
-    // Cleanly abort the parked route so teardown doesn't wait on it.
     for (const route of stalledRoutes) {
       await route.abort('failed').catch(() => {});
     }
@@ -98,7 +81,6 @@ test.describe('Upload resilience', () => {
       if (route.request().method() !== 'POST') return route.fallback();
       uploadPosts += 1;
       if (uploadPosts === 1) {
-        // Permanent failure: must NOT be retried automatically.
         return route.fulfill({ status: 413, body: 'File too large. Maximum size is 100 MB' });
       }
       return route.fallback();
@@ -109,15 +91,11 @@ test.describe('Upload resilience', () => {
       .locator('input[type="file"]')
       .setInputFiles([uniquePngFile('too-big.png'), uniquePngFile('fine.png')]);
 
-    // First file fails permanently — surfaced as the localized too-large
-    // caption, never the raw response body.
     await expect(page.getByText('Too large', { exact: true })).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(/File too large\. Maximum size/)).toHaveCount(0);
     await expect(page.getByText('Clear completed (1)')).toBeVisible({ timeout: 30_000 });
-    // Exactly one POST per file: no automatic retry of the 413.
     expect(uploadPosts).toBe(2);
 
-    // The retry affordance re-queues the failed file; this time it passes.
     const retryButton = page.getByTestId('upload-retry-failed');
     await expect(retryButton).toHaveText(/Retry failed \(1\)/);
     await retryButton.click();

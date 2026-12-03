@@ -9,11 +9,14 @@ use axum::{
 use futures_util::FutureExt;
 
 use crate::{
-    App, AppState, Credentials,
+    App, AppState,
     config::Config,
-    download, error, media,
+    download, error,
     middleware::{self, RateLimiter},
-    og, read, static_files, upload,
+    og,
+    share::Credentials,
+    share::{media, read},
+    static_files, upload,
 };
 
 struct Server {

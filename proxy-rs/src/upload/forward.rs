@@ -14,7 +14,7 @@ use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
 use super::{Access, Fault, spool::Session};
-use crate::{App, error, upstream::Operation};
+use crate::{App, error, immich::Operation};
 
 const READ_BUFFER: usize = 64 * 1024;
 

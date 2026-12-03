@@ -54,6 +54,9 @@ describe('routeUpload', () => {
     ['file over one chunk', 50 * MB + 1, chunked, 'chunked'],
     ['big video', 800 * MB, chunked, 'chunked'],
     ['file over the chunked maximum', 2049 * MB, chunked, 'too-large'],
+    ['exact chunked maximum', 100 * MB, { ...chunked, chunkedMax: 100 * MB, singleMax: 200 * MB }, 'chunked'],
+    ['above chunked but below direct maximum', 150 * MB, { ...chunked, chunkedMax: 100 * MB, singleMax: 200 * MB }, 'single'],
+    ['exact direct maximum', 200 * MB, { ...chunked, chunkedMax: 100 * MB, singleMax: 200 * MB }, 'single'],
     ['small file, chunking off', 3 * MB, singleOnly, 'single'],
     ['file over the single cap, chunking off', 101 * MB, singleOnly, 'too-large'],
   ];
@@ -63,8 +66,6 @@ describe('routeUpload', () => {
   });
 
   it('chunks a file that fits one chunk but exceeds the single-request cap', () => {
-    // A 10 MB single cap with a 50 MB chunk size would otherwise send a 20 MB
-    // file in one request and collect a 413.
     const limits: UploadLimits = { chunkSize: 50 * MB, chunkedMax: 2048 * MB, singleMax: 10 * MB };
     expect(routeUpload(20 * MB, limits)).toBe('chunked');
   });

@@ -2,30 +2,22 @@ import { batch, createMemo, createSignal } from 'solid-js';
 import type { Asset, SharedLink } from '~/api/types';
 import { getAssetDateKey } from '~/utils/dateUtils';
 
-// Shared link data
 export const [sharedLink, setSharedLink] = createSignal<SharedLink | null>(null);
 
-// Loading state
 export const [isLoading, setIsLoading] = createSignal(true);
 
-// Error state
 export const [error, setError] = createSignal<string | null>(null);
 
-// Password required state
 export const [passwordRequired, setPasswordRequired] = createSignal(false);
 
-// Selected asset for viewer
 export const [selectedAsset, setSelectedAsset] = createSignal<Asset | null>(null);
 export const [selectedAssetIndex, setSelectedAssetIndex] = createSignal<number>(-1);
 
-// Upload state
 export const [isUploading, setIsUploading] = createSignal(false);
 
-// Selection state
 export const [isSelectionMode, setIsSelectionMode] = createSignal(false);
 export const [selectedAssets, setSelectedAssets] = createSignal<Set<string>>(new Set());
 
-// Derived values
 export const assets = createMemo(() => {
   const link = sharedLink();
   if (!link) return [];
@@ -79,7 +71,6 @@ export const selectedCount = createMemo(() => {
   return selectedAssets().size;
 });
 
-// Actions
 export function selectAsset(asset: Asset, index: number) {
   batch(() => {
     setSelectedAsset(asset);
@@ -103,10 +94,6 @@ export function setLoadedSharedLink(link: SharedLink | null) {
   });
 }
 
-/**
- * Merge lazily-fetched asset details (EXIF, original filename) into the
- * shared link so the viewer and info sheet pick them up reactively.
- */
 export function mergeAssetDetails(detail: Asset) {
   const link = sharedLink();
   if (!link) return;
@@ -117,9 +104,6 @@ export function mergeAssetDetails(detail: Asset) {
         ? {
             ...asset,
             ...detail,
-            // The timeline's grouping keys stay authoritative: letting the
-            // per-asset detail response change them would re-group the photo
-            // (move it to another day) the moment it is opened in the viewer.
             localDateTime: asset.localDateTime,
             fileCreatedAt: asset.fileCreatedAt,
           }
@@ -145,7 +129,6 @@ export function toggleAssetSelection(assetId: string) {
 
   setSelectedAssets(newSet);
 
-  // Auto-enable selection mode if selecting
   if (newSet.size > 0 && !isSelectionMode()) {
     setIsSelectionMode(true);
   }
@@ -158,14 +141,11 @@ export function selectAllFromDate(date: string) {
 
   const dateAssets = assetList.filter((asset) => getAssetDateKey(asset) === date);
 
-  // Check if all are already selected
   const allSelected = dateAssets.every(a => newSet.has(a.id));
 
   if (allSelected) {
-    // Deselect all from this date
     dateAssets.forEach(a => newSet.delete(a.id));
   } else {
-    // Select all from this date
     dateAssets.forEach(a => newSet.add(a.id));
   }
 

@@ -79,8 +79,6 @@ services:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
     restart: unless-stopped
 
-  # Reverse proxy with a 2 MB request-body cap, standing in for Cloudflare's
-  # free 100 MB edge limit, for the chunked-upload case.
   caddy-chunked:
     image: caddy:2.9.1-alpine
     profiles: ["chunked"]

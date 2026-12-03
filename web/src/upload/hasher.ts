@@ -6,10 +6,6 @@ interface PendingHash {
   reject: (error: Error) => void;
 }
 
-// FileHasher hashes files in a Web Worker (spawned lazily, terminated on
-// dispose) and falls back to inline hashing where Workers are unavailable
-// (jsdom in unit tests, exotic embedders). A crashed worker rejects its
-// in-flight hashes and is torn down; later hashes run inline.
 export class FileHasher {
   private worker: Worker | null = null;
   private workerBroken = false;
@@ -57,9 +53,6 @@ export class FileHasher {
         }
       };
       worker.onerror = () => {
-        // Worker died (e.g. failed to load): fail the in-flight hashes and
-        // never respawn — callers treat a failed hash as "upload without
-        // checksum", so this degrades gracefully instead of looping.
         this.workerBroken = true;
         this.worker = null;
         worker.terminate();

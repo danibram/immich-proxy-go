@@ -10,7 +10,7 @@ pub struct Credentials {
     pub key: String,
     pub slug: bool,
     pub password: String,
-    pub(crate) login: tokio::sync::OnceCell<crate::upstream::Login>,
+    pub(crate) login: tokio::sync::OnceCell<crate::immich::Login>,
 }
 
 impl Credentials {

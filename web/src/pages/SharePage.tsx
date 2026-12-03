@@ -9,7 +9,7 @@ import {
   unregisterPage,
   unregisterShareContext,
 } from '~/analytics';
-import { api, PasswordRequiredError } from '~/api/client';
+import { api, openShareApi, PasswordRequiredError } from '~/api/client';
 import type { Asset } from '~/api/types';
 import { t } from '~/i18n';
 import AssetTimeline from '~/components/AssetTimeline';
@@ -136,7 +136,7 @@ export function ShareExperience(props: { shareKey?: string }) {
     clearFileDrag();
     if (!demo && key) {
       const shareType = window.location.pathname.startsWith('/s/') ? 's' : 'share';
-      api.setShareKey(key, shareType);
+      openShareApi(key, shareType);
     }
     setIsLoading(true);
     setError(null);
@@ -165,9 +165,6 @@ export function ShareExperience(props: { shareKey?: string }) {
       controller.signal.addEventListener('abort', stopWatching, { once: true });
       const count = assets().length;
 
-      // Asset hashes are stable deep links. Remove the incoming hash before
-      // opening so the viewer can add its own history entry and browser Back
-      // returns to this gallery instead of navigating away from the share.
       const requestedAssetId = assetIdFromHash(window.location.hash);
       if (requestedAssetId) {
         const assetIndex = assets().findIndex((asset) => asset.id === requestedAssetId);

@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '~/api/client';
 import PasswordPrompt from './PasswordPrompt';
 
-// Mock the API
 vi.mock('~/api/client', () => ({
   api: {
     validatePassword: vi.fn(),
@@ -31,7 +30,6 @@ describe('PasswordPrompt Component', () => {
     await createRoot(async (dispose) => {
       render(() => <PasswordPrompt onSuccess={() => { }} />);
 
-      // Submit the form
       const form = document.querySelector('form')!;
       fireEvent.submit(form);
 
@@ -142,7 +140,6 @@ describe('PasswordPrompt Component', () => {
       const input = screen.getByPlaceholderText('Enter password') as HTMLInputElement;
       expect(input.type).toBe('password');
 
-      // Find the toggle button (eye icon button)
       const toggleButton = screen.getAllByRole('button').find(
         btn => btn.getAttribute('type') === 'button'
       );
@@ -167,7 +164,6 @@ describe('PasswordPrompt Component', () => {
 
   it('disables form during validation', async () => {
     const mockValidate = vi.mocked(api.validatePassword);
-    // Create a promise that we can control
     let resolveValidate: (value: boolean) => void;
     mockValidate.mockImplementationOnce(() => new Promise(resolve => {
       resolveValidate = resolve;
@@ -182,13 +178,11 @@ describe('PasswordPrompt Component', () => {
       fireEvent.input(input, { target: { value: 'test' } });
       fireEvent.click(submitButton);
 
-      // During validation, button should be disabled
       await waitFor(() => {
         expect(submitButton.disabled).toBe(true);
         expect(input.disabled).toBe(true);
       });
 
-      // Resolve the promise
       resolveValidate!(true);
 
       dispose();

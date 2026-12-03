@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Share security matrix — loaded by assert-proxy.sh (expects log, die, assert_status, etc.)
 
 assert_not_server_error() {
   local status="$1"
@@ -15,8 +14,7 @@ assert_json_password_required() {
   jq -e '.passwordRequired == true' "${json_file}" >/dev/null || die "${label}: expected passwordRequired=true"
 }
 
-sign_stale_password_cookie() {
-  # Fixture signed with the E2E cookie secret for an unrelated album password.
+stale_password_cookie_fixture() {
   printf '%s' 'c3RhbGUtcGFzc3dvcmQtZnJvbS1hbm90aGVyLXNoYXJl.z3XQleAhHpf-MgTQS9fgvqCyrYCNK0g6TIeUBMgp0T0='
 }
 
@@ -81,7 +79,6 @@ assert_share_security_matrix() {
 
   log "=== share security matrix ==="
 
-  # --- Public album happy path (no auth required) ---
   log "security: public share page loads without server error"
   status="$(curl -sS -o /tmp/sec-public-page.html -w '%{http_code}' \
     "${BASE_URL}/s/${public_slug}")"
@@ -102,12 +99,9 @@ assert_share_security_matrix() {
   assert_not_server_error "${status}" "public shared-links/me (key route)"
   assert_status "200" "${status}" "public shared-links/me (key route)"
 
-  # --- Protected albums cannot be accessed directly ---
   assert_protected_share_blocked "${protected_a_slug}" "protected album A"
   assert_protected_share_blocked "${protected_b_slug}" "protected album B"
 
-  # The legacy extensionless thumbnail route was removed (sunset): it must
-  # 404 for everyone, authenticated or not.
   log "security: extensionless thumbnail route is gone (protected A)"
   status="$(curl -sS \
     "${thumb_headers[@]}" \
@@ -118,8 +112,6 @@ assert_share_security_matrix() {
   assert_not_server_error "${status}" "extensionless thumbnail (removed route)"
   assert_status "404" "${status}" "extensionless thumbnail (removed route)"
 
-  # The CDN-friendly extensioned route (the only thumbnail route now) must
-  # enforce auth.
   log "security: protected A extensioned thumbnail blocked without auth"
   status="$(curl -sS \
     "${thumb_headers[@]}" \
@@ -143,7 +135,6 @@ assert_share_security_matrix() {
   assert_not_server_error "${status}" "protected A wrong POST password"
   assert_status "401" "${status}" "protected A wrong POST password"
 
-  # --- Cross-album password isolation ---
   log "security: album A password header does not unlock album B"
   status="$(curl -sS \
     -H "X-Immich-Share-Password: ${protected_a_password}" \
@@ -202,7 +193,6 @@ assert_share_security_matrix() {
   assert_status "401" "${status}" "album A fresh session"
   assert_json_password_required /tmp/sec-a-fresh.json "album A fresh session"
 
-  # --- Stale password on public share ---
   log "security: stale password header on public share still loads"
   status="$(curl -sS \
     -H "X-Immich-Share-Password: stale-password-from-another-share" \
@@ -213,7 +203,7 @@ assert_share_security_matrix() {
   assert_status "200" "${status}" "public share with stale password header"
 
   local signed_stale public_asset_id
-  signed_stale="$(sign_stale_password_cookie)"
+  signed_stale="$(stale_password_cookie_fixture)"
   status="$(curl -sS -o /tmp/sec-public-asset-source.json -w '%{http_code}' \
     "${BASE_URL}/share/${public_key}/api/shared-links/me")"
   assert_status "200" "${status}" "resolve public asset id"
@@ -221,9 +211,6 @@ assert_share_security_matrix() {
   public_asset_id="${PUBLIC_ASSET_ID}"
 
   log "security: public extensioned thumbnail is served (only thumbnail route)"
-  # The newest album asset may have been uploaded seconds ago (by the upload
-  # assertions above) and Immich generates previews asynchronously — poll
-  # instead of asserting on the first response.
   attempt=0
   while true; do
     status="$(curl -sS \
@@ -244,8 +231,6 @@ assert_share_security_matrix() {
   assert_not_server_error "${status}" "public extensioned thumbnail"
   assert_status "200" "${status}" "public extensioned thumbnail"
 
-  # The extension is advisory only — .webp and .jpg with the same query must
-  # serve the same upstream bytes.
   log "security: thumbnail extension is advisory (.jpg == .webp bytes)"
   status="$(curl -sS \
     "${thumb_headers[@]}" \
@@ -277,15 +262,6 @@ assert_share_security_matrix() {
     -w '%{http_code}' \
     "${BASE_URL}/s/${public_slug}/api/assets/${public_asset_id}/thumbnail.jpg?size=preview")"
   assert_not_server_error "${status}" "public stale cookie thumbnail direct"
-  # The proxy forwards the stale password untouched (it must never retry
-  # without it — that was the "media retry" regression). What comes back is
-  # upstream's call and version-dependent: Immich v2 rejects a wrong password
-  # even on public shares (proxy maps it to a non-200), while Immich v3
-  # ignores passwords on public shares entirely and serves the — public —
-  # bytes (verified against v3.0.1: identical 200 with and without the
-  # password). Both are safe; only a 5xx would indicate proxy mishandling.
-  # The next assertion still pins the cleanup path (shared-links/me clears
-  # the stale cookie).
 
   log "security: shared-links/me clears stale password cookie"
   rm -f /tmp/sec-public-stale.cookies
@@ -301,7 +277,6 @@ assert_share_security_matrix() {
   grep -qi 'immich-share-password' /tmp/sec-public-stale-headers.txt || die "expected Set-Cookie clearing stale password"
   grep -Eiq 'Max-Age=0|Expires=Thu, 01 Jan 1970' /tmp/sec-public-stale-headers.txt || die "expected stale password cookie deletion"
 
-  # --- Protected unlock end-to-end (API + thumbnail) ---
   log "security: protected A unlock + thumbnail after correct password"
   rm -f /tmp/sec-protected-a.cookies
   unlock_share_to_jar "${protected_a_slug}" "${protected_a_password}" /tmp/sec-protected-a.cookies

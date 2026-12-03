@@ -1,4 +1,3 @@
-"""Small Immich v2 and v3 fixtures for the public share client."""
 import hashlib
 import json
 import threading

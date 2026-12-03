@@ -6,7 +6,6 @@ const MB = 1024 * 1024;
 
 function makeFile(name: string, sizeBytes = 4): File {
   const file = new File(['x'.repeat(Math.min(sizeBytes, 1024))], name, { type: 'image/jpeg' });
-  // jsdom Files are tiny; fake the size for pool-rule tests.
   Object.defineProperty(file, 'size', { value: sizeBytes });
   return file;
 }
@@ -137,7 +136,6 @@ describe('UploadQueue', () => {
     h.queue.addFiles([makeFile('a.jpg'), makeFile('b.jpg')]);
     await settle();
 
-    // Only b.jpg uploads; a.jpg is already in the album.
     expect(h.uploads).toHaveLength(1);
     expect(h.uploads[0].file.name).toBe('b.jpg');
     const dup = byName(h.items(), 'a.jpg');
@@ -214,7 +212,6 @@ describe('UploadQueue', () => {
     ]);
     await settle();
 
-    // big1 + small start; big2 waits for the large slot.
     expect(h.uploads.map((u) => u.file.name)).toEqual(['big1.mp4', 'small.jpg']);
     h.uploads[0].resolve();
     await settle();
@@ -228,8 +225,6 @@ describe('UploadQueue', () => {
     await settle();
     expect(h.uploads).toHaveLength(3);
 
-    // Two stalls in a row: each schedules a retry (attempt 2 of 3, surfaced
-    // on the item and via onRetryScheduled) and the policy drops 3 → 2.
     h.uploads[0].reject(new Error('Upload stalled: no progress'));
     h.uploads[1].reject(new Error('Upload stalled: no progress'));
     await settle();
@@ -240,11 +235,8 @@ describe('UploadQueue', () => {
     ]);
     expect(byName(h.items(), 'a.jpg').attempt).toBe(2);
     expect(byName(h.items(), 'a.jpg').maxAttempts).toBe(3);
-    // The retry attempts re-invoked uploadFile (same slots, no new starts).
     expect(h.uploads).toHaveLength(5);
 
-    // A finishing upload does not refill beyond the reduced limit
-    // (3 in flight - 1 done = 2 = limit).
     h.uploads[2].resolve();
     await settle();
     expect(h.uploads).toHaveLength(5);
@@ -260,8 +252,6 @@ describe('UploadQueue', () => {
 
     expect(h.retries).toEqual([[2, 2]]);
     expect(h.uploads).toHaveLength(2);
-    // Retries keep the checksum so a first attempt that actually landed
-    // server-side dedupes instantly.
     expect(h.uploads[1].checksum).toBe('sha1-of-a.jpg');
 
     h.uploads[1].resolve();
@@ -333,6 +323,27 @@ describe('UploadQueue', () => {
     expect(item.failureKind).toBe('too-large');
   });
 
+  it('pauses a scheduled retry until the queue resumes', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness({ retryDelaysMs: () => [1000] });
+      h.queue.addFiles([makeFile('retry.jpg')]);
+      await vi.advanceTimersByTimeAsync(0);
+      h.uploads[0].reject(new Error('stalled'));
+      await vi.advanceTimersByTimeAsync(0);
+      h.queue.pause();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.uploads).toHaveLength(1);
+      h.queue.resume();
+      expect(h.uploads).toHaveLength(2);
+      h.uploads[1].resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.items()[0].status).toBe('done');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not start new uploads while paused, and resumes where it left off', async () => {
     const h = makeHarness();
     h.queue.pause();
@@ -354,17 +365,15 @@ describe('UploadQueue', () => {
     await settle();
     expect(h.uploads).toHaveLength(1);
 
-    // Wifi drops: the modal pauses the queue, then the in-flight XHR errors.
     online = false;
     h.queue.pause();
     h.uploads[0].reject(new Error('API Error 0: Network error'));
     await settle();
 
     const item = byName(h.items(), 'a.jpg');
-    expect(item.status).toBe('queued'); // parked, NOT failed
+    expect(item.status).toBe('queued');
     expect(item.failureKind).toBeUndefined();
 
-    // Back online: resume picks it up with a fresh set of attempts.
     online = true;
     h.queue.resume();
     await settle();

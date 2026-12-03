@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fmt::Write};
 
-use crate::model::SharedLink;
+use crate::immich::model::SharedLink;
 use axum::{
     body::Body,
     extract::Request,
@@ -9,8 +9,10 @@ use axum::{
 };
 
 use crate::{
-    App, Credentials, error, read,
-    upstream::{ApiError, Operation},
+    App, error,
+    immich::{ApiError, Operation},
+    share::Credentials,
+    share::read,
     valid_uuid,
 };
 
@@ -388,14 +390,14 @@ pub async fn original(app: App, c: Credentials, _req: Request, id: &str) -> Resp
     if !valid_uuid(id) {
         return error(400, "Invalid asset ID format");
     }
-    let (_, creds) = match crate::download::authorized_link(&app, &c).await {
+    let (_, creds) = match super::Transfer::Download.authorize(&app, &c).await {
         Ok(link) => link,
         Err(response) => return response,
     };
-    let quality = read::download_quality(&app);
+    let quality = app.config.options.download_quality();
     let mut converted = None;
     if quality != "original" {
-        match read::asset_info(&app, &creds, id).await {
+        match app.upstream.asset_info(&creds, id).await {
             Ok(asset) if asset.r#type == "IMAGE" => converted = Some(asset),
             Ok(_) => (),
             Err(err) => return err.response(),
@@ -492,7 +494,7 @@ mod tests {
 
     #[test]
     fn raw_prefers_album_cover_and_honors_fullsize_permission() {
-        let mut link: SharedLink = crate::model::decode(
+        let mut link: SharedLink = crate::immich::model::decode(
             json!({"type":"INDIVIDUAL","assets":[{"id":"a", "type":"IMAGE"}]}),
         )
         .unwrap();
@@ -501,7 +503,7 @@ mod tests {
         assert_eq!(raw_asset(&link, true), ("a", "fullsize"));
         link.r#type = "ALBUM".into();
         link.album = Some(
-            crate::model::decode(
+            crate::immich::model::decode(
                 json!({"albumThumbnailAssetId":"cover","assets":[{"id":"other"}]}),
             )
             .unwrap(),
