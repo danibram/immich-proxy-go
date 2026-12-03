@@ -1,6 +1,6 @@
 import { useParams } from '@solidjs/router';
 import { AlertCircle, Images, Upload } from 'lucide-solid';
-import { createEffect, createSignal, onCleanup, onMount, Show, untrack } from 'solid-js';
+import { batch, createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
 import {
   captureEvent,
   getShareRouteTypeFromPath,
@@ -19,6 +19,7 @@ import PasswordPrompt from '~/components/PasswordPrompt';
 import ShareTopBar from '~/components/ShareTopBar';
 import UploadModal, { type UploadModalActions } from '~/components/UploadModal';
 import { useDemoShare, useShareCapture } from '~/demo/context';
+import { watchShareAccess } from '~/api/watchShareAccess';
 import { useMatchMedia } from '~/hooks/useMatchMedia';
 import {
   assets,
@@ -62,7 +63,7 @@ export function ShareExperience(props: { shareKey?: string }) {
   const [collapsed, setCollapsed] = createSignal(false);
   const [scrollEl, setScrollEl] = createSignal<HTMLDivElement>();
 
-  let loadSeq = 0;
+  let activeLoad: AbortController | undefined;
   let uploadActions: UploadModalActions | undefined;
   let dragDepth = 0;
 
@@ -71,7 +72,7 @@ export function ShareExperience(props: { shareKey?: string }) {
   });
 
   onCleanup(() => {
-    loadSeq += 1;
+    activeLoad?.abort();
     if (demo) {
       setSharedLink(null);
       closeViewer();
@@ -129,7 +130,9 @@ export function ShareExperience(props: { shareKey?: string }) {
   async function loadSharedLink(key = props.shareKey) {
     if (!demo && !key) return;
 
-    const seq = ++loadSeq;
+    activeLoad?.abort();
+    const controller = new AbortController();
+    activeLoad = controller;
     clearFileDrag();
     if (!demo && key) {
       const shareType = window.location.pathname.startsWith('/s/') ? 's' : 'share';
@@ -141,11 +144,25 @@ export function ShareExperience(props: { shareKey?: string }) {
     setSharedLink(null);
 
     try {
-      const link = await (demo ?? api).getSharedLink();
-      if (seq !== loadSeq || props.shareKey !== key) return;
+      const link = await (demo ?? api).getSharedLink(controller.signal);
+      if (controller.signal.aborted || props.shareKey !== key) return;
 
       setLoadedSharedLink(link);
       if (demo) return;
+      const stopWatching = watchShareAccess(link, (needsPassword) => {
+        if (controller.signal.aborted || props.shareKey !== key) return;
+        controller.abort();
+        batch(() => {
+          setLoadedSharedLink(null);
+          clearFileDrag();
+          setShowUploadModal(false);
+          setDownloadState(emptyDownloadState());
+          setPasswordRequired(needsPassword);
+          setError(needsPassword ? null : t().share.accessEnded);
+        });
+        unregisterShareContext();
+      });
+      controller.signal.addEventListener('abort', stopWatching, { once: true });
       const count = assets().length;
 
       // Asset hashes are stable deep links. Remove the incoming hash before
@@ -182,7 +199,7 @@ export function ShareExperience(props: { shareKey?: string }) {
         show_metadata: link.showMetadata,
       });
     } catch (err) {
-      if (seq !== loadSeq || props.shareKey !== key) return;
+      if (controller.signal.aborted || props.shareKey !== key) return;
 
       if (err instanceof PasswordRequiredError) {
         setPasswordRequired(true);
@@ -196,19 +213,19 @@ export function ShareExperience(props: { shareKey?: string }) {
         });
       }
     } finally {
-      if (seq === loadSeq) {
+      if (!controller.signal.aborted) {
         setIsLoading(false);
       }
     }
   }
 
-  createEffect(() => {
-    const key = props.shareKey;
-    void untrack(() => loadSharedLink(key));
-  });
+  createEffect(on(() => props.shareKey, key => { void loadSharedLink(key); }));
 
   function runDownload(assetList: Asset[], source: DownloadSource) {
-    void downloadAssets(assetList, source, setDownloadState, { media: demo, track });
+    const load = activeLoad;
+    void downloadAssets(assetList, source, state => {
+      if (load && !load.signal.aborted) setDownloadState(state);
+    }, { media: demo, track });
   }
 
   return (

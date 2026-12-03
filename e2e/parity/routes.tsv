@@ -1,0 +1,27 @@
+method	path	go	rust	go_test
+GET	/healthcheck	HealthCheck	server::route	router only
+GET	/share	redirect	server::route	router only
+GET	/share/	redirect	server::route	router only
+GET	/s	redirect	server::route	router only
+GET	/s/	redirect	server::route	router only
+GET	/assets/*	ServeHTTP	static_files::asset	TestStaticHandlerDisablesCacheWhenTTLIsZero
+GET	/favicon.ico	ServeHTTP	static_files::asset	TestStaticHandlerDisablesCacheWhenTTLIsZero
+GET	/favicon.svg	ServeHTTP	static_files::asset	TestStaticHandlerDisablesCacheWhenTTLIsZero
+GET	/	redirectHomepage	server::route	TestRedirectHomepage
+HEAD	/	redirectHomepage	server::route	TestRedirectHomepage
+GET	{share}/api/shared-links/me	GetSharedLink	read::shared	TestGetSharedLink_Success
+GET	{share}/api/assets/{assetID}	GetAssetInfo	read::asset	TestGetAssetInfo_SanitizesMetadata
+GET	{share}/api/assets/{assetID}/original	GetOriginal	media::original	TestGetOriginal_Success
+GET	{share}/api/assets/{assetID}/video/playback	GetVideo	media::video	TestGetVideo_ForwardsRangeAndPassesThrough206
+POST	{share}/api/assets/download	DownloadAssets	download::create	TestProcessDownloadJobRetriesTransientAssetFailure
+GET	{share}/api/download/jobs/{jobID}	GetDownloadJobStatus	download::status	TestDownloadJob_CrossShareAccessDenied
+GET	{share}/api/download/jobs/{jobID}/file	DownloadJobFile	download::file	TestProcessDownloadJobFailsAtomicallyWhenAnyAssetFails
+POST	{share}/api/assets	UploadAsset	upload::direct	TestUploadAlbumAddPerformedOnImmichV2
+POST	{share}/api/upload-check	UploadCheck	upload::check	TestUploadCheckMarksExistingAndMissing
+POST	{share}/api/upload	UploadChunk	upload::chunk	TestChunkedUploadLifecycle
+DELETE	{share}/api/upload/{uploadID}	AbortUpload	upload::abort	TestChunkedUploadAbortDestroysSpool
+POST	{share}/api/shared-links/me/password	ValidatePassword	read::password	TestValidatePassword_Correct
+GET	{share}/api/assets/{assetID}/thumbnail.{ext}	GetThumbnailExt	media::thumbnail	TestGetThumbnailExt_ExtensionIsAdvisory
+GET	{share}/raw	ServeSingleImage	media::raw	TestServeSingleImage_AlbumCover
+GET	{share}/*	serveShareIndex	og::head	TestShareIndexHead_PublicShareEmitsOpenGraph
+GET	{share}/	serveShareIndex	og::head	TestShareIndexHead_PublicShareEmitsOpenGraph

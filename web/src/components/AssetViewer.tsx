@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Download, ImageOff, Info, Maximize2, Minimize2, X, ZoomIn, ZoomOut } from 'lucide-solid';
-import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { api } from '~/api/client';
 import type { Asset } from '~/api/types';
 import { useDemoShare, useShareCapture, useShareThumbnail } from '~/demo/context';
@@ -310,16 +310,21 @@ export default function AssetViewer() {
 
   // Immich v3 album listings carry no EXIF or original filename; fetch the
   // full details once per asset when it is opened in the viewer.
-  const detailsRequested = new Set<string>();
-  createEffect(() => {
+  const loadedDetails = new Set<string>();
+  const detailId = createMemo(() => {
     const asset = current();
-    if (!asset?.id || asset.exifInfo || !showMetadata()) return;
-    if (detailsRequested.has(asset.id)) return;
-    detailsRequested.add(asset.id);
-    (demo ?? api)
-      .getAsset(asset.id)
-      .then(mergeAssetDetails)
-      .catch(() => undefined);
+    return showMetadata() && !asset?.exifInfo ? asset?.id : undefined;
+  });
+  createEffect(() => {
+    const id = detailId();
+    if (!id || loadedDetails.has(id)) return;
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    void (demo ?? api).getAsset(id, controller.signal).then(detail => {
+      if (controller.signal.aborted || detail.id !== id) return;
+      loadedDetails.add(id);
+      mergeAssetDetails(detail);
+    }).catch(() => undefined);
   });
 
   onMount(() => {
@@ -531,7 +536,7 @@ export default function AssetViewer() {
 
       <Show when={showMetadata()}>
         <Show when={current().id} keyed>
-          {() => (
+          {(_assetId) => (
             <ExifSheet
               asset={current()}
               open={showInfo()}

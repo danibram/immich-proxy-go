@@ -1,0 +1,68 @@
+   Compiling immich-public-proxy v0.1.0 (./proxy-rs)
+    Finished `test` profile [unoptimized] target(s) in 2.44s
+     Running unittests src/main.rs (target/debug/deps/immich_public_proxy-c5b867dfe0b540b4)
+
+running 40 tests
+test auth::tests::go_cookie_vector ... ok
+test config::tests::yaml_environment_and_legacy_aliases ... ok
+test download::tests::filenames_use_headers_or_mime ... ok
+test download::tests::validates_request_ids_before_contacting_upstream ... ok
+test config::tests::reject_invalid_chunk_config_when_enabled ... ok
+test media::tests::download_names_match_the_response_bytes ... ok
+test media::tests::raw_prefers_album_cover_and_honors_fullsize_permission ... ok
+test middleware::tests::logs_omit_query_secrets_and_malformed_queries ... ok
+test model::tests::rejects_an_invalid_expiration ... ok
+test model::tests::keeps_only_fields_in_the_go_asset_model ... ok
+test og::tests::album_text_is_escaped_in_both_cards ... ok
+test read::tests::public_link_scrubs_album_and_individual_assets ... ok
+test middleware::tests::gzip_and_raw_deflate_decode_the_complete_response ... ok
+test download::tests::file_handles_multirange_resume_head_and_conditional_requests ... ok
+test timeline::tests::bucket_keeps_order_and_shifts_dates_across_midnight ... ok
+test download::tests::retention_releases_the_completed_zip_and_keeps_failed_jobs ... ok
+test upload::tests::checksums_and_disk_sizes_are_checked_before_forwarding ... ok
+test server::transport::tests::write_deadline_covers_streamed_response_body ... ok
+test download::tests::repeated_and_presuffixed_names_preserve_every_member_by_index ... ok
+test download::tests::retries_interrupted_stream_and_discards_its_partial_bytes ... ok
+test server::transport::tests::deadlines_cover_headers_body_and_handler ... ok
+test upload::tests::expiry_and_abort_release_slots_and_scopes ... ok
+test upload::tests::headers_validate_sizes_and_normalize_media_metadata ... ok
+test download::tests::album_job_reports_progress_and_serves_every_entry_in_order ... ok
+test upload::tests::check_bounds_parallel_probes_preserves_order_and_fails_open ... ok
+test upload::tests::retries_parallel_chunks_and_sealed_files_have_distinct_owners ... ok
+test upload::tests::retry_accepts_identical_bytes_with_no_room_for_another_chunk ... ok
+test upload::tests::sealed_session_counts_against_disk_budget_until_forward_finishes ... ok
+test upload::tests::startup_preserves_foreign_directories_and_clears_previous_uploads ... ok
+test upload::tests::chunk_handler_verifies_and_forwards_multipart_with_file_metadata ... ok
+{"bytes":68,"duration":0.001464209,"level":"info","method":"POST","msg":"request","path":"/share/long/api/assets/download","query":"","remote_addr":"","status":200,"timestamp":"2026-12-03T02:59:39.755068+00:00","user_agent":""}
+{"bytes":118,"duration":0.00015,"level":"info","method":"GET","msg":"request","path":"/share/long/api/download/jobs/906a82e69ce85e9803772843ad880990","query":"","remote_addr":"","status":200,"timestamp":"2026-12-03T02:59:39.756061+00:00","user_agent":""}
+{"bytes":113,"duration":0.000216709,"level":"info","method":"GET","msg":"request","path":"/share/long/api/download/jobs/906a82e69ce85e9803772843ad880990","query":"","remote_addr":"","status":200,"timestamp":"2026-12-03T02:59:39.764565+00:00","user_agent":""}
+{"bytes":454,"duration":0.000201958,"level":"info","method":"GET","msg":"request","path":"/share/long/api/download/jobs/906a82e69ce85e9803772843ad880990/file","query":"","remote_addr":"","status":200,"timestamp":"2026-12-03T02:59:39.765158+00:00","user_agent":""}
+{"bytes":68,"duration":0.00094525,"level":"info","method":"POST","msg":"request","path":"/s/short/api/assets/download","query":"","remote_addr":"","status":200,"timestamp":"2026-12-03T02:59:39.766480+00:00","user_agent":""}
+{"bytes":119,"duration":0.000128125,"level":"info","method":"GET","msg":"request","path":"/s/short/api/download/jobs/76e58ddc435d34c973364c7423f1dfb3","query":"","remote_addr":"","status":200,"timestamp":"2026-12-03T02:59:39.767424+00:00","user_agent":""}
+{"bytes":114,"duration":0.00017975,"level":"info","method":"GET","msg":"request","path":"/s/short/api/download/jobs/76e58ddc435d34c973364c7423f1dfb3","query":"","remote_addr":"","status":200,"timestamp":"2026-12-03T02:59:39.774402+00:00","user_agent":""}
+{"bytes":458,"duration":0.000472541,"level":"info","method":"GET","msg":"request","path":"/s/short/api/download/jobs/76e58ddc435d34c973364c7423f1dfb3/file","query":"","remote_addr":"","status":200,"timestamp":"2026-12-03T02:59:39.775326+00:00","user_agent":""}
+test download::tests::key_and_slug_downloads_use_v3_album_timeline ... ok
+test server::transport::tests::idle_keepalive_starts_a_fresh_read_deadline ... ok
+test upload::tests::complete_relays_duplicate_and_error_responses_and_cleans_the_spool ... ok
+test upload::tests::disabled_spool_returns_404_before_link_resolution ... ok
+test upload::tests::rejected_uploads_do_not_reach_the_asset_endpoint ... ok
+test upstream::tests::media_redirect_preserves_range_and_scopes_credentials ... ok
+{"bytes":0,"duration":0.002114292,"level":"info","method":"POST","msg":"request","path":"/share/public/api/upload","query":"","remote_addr":"","status":204,"timestamp":"2026-12-03T02:59:41.117122+00:00","user_agent":""}
+{"bytes":0,"duration":0.000982167,"level":"info","method":"DELETE","msg":"request","path":"/share/public/api/upload/upload-id","query":"","remote_addr":"","status":204,"timestamp":"2026-12-03T02:59:41.118524+00:00","user_agent":""}
+{"bytes":39,"duration":0.000381833,"level":"info","method":"POST","msg":"request","path":"/share/public/api/upload","query":"","remote_addr":"","status":404,"timestamp":"2026-12-03T02:59:41.119398+00:00","user_agent":""}
+{"bytes":0,"duration":0.001948,"level":"info","method":"POST","msg":"request","path":"/share/public/api/upload","query":"","remote_addr":"","status":204,"timestamp":"2026-12-03T02:59:41.121861+00:00","user_agent":""}
+{"bytes":0,"duration":0.001575834,"level":"info","method":"POST","msg":"request","path":"/share/public/api/upload","query":"","remote_addr":"","status":204,"timestamp":"2026-12-03T02:59:41.124127+00:00","user_agent":""}
+{"bytes":35,"duration":0.015664042,"level":"info","method":"POST","msg":"request","path":"/share/public/api/upload","query":"","remote_addr":"","status":201,"timestamp":"2026-12-03T02:59:41.140145+00:00","user_agent":""}
+{"bytes":0,"duration":0.00149475,"level":"info","method":"POST","msg":"request","path":"/s/public/api/upload","query":"","remote_addr":"","status":204,"timestamp":"2026-12-03T02:59:41.142443+00:00","user_agent":""}
+{"bytes":0,"duration":0.000706791,"level":"info","method":"DELETE","msg":"request","path":"/s/public/api/upload/upload-id","query":"","remote_addr":"","status":204,"timestamp":"2026-12-03T02:59:41.143855+00:00","user_agent":""}
+{"bytes":39,"duration":0.00032225,"level":"info","method":"POST","msg":"request","path":"/s/public/api/upload","query":"","remote_addr":"","status":404,"timestamp":"2026-12-03T02:59:41.144538+00:00","user_agent":""}
+{"bytes":0,"duration":0.001285,"level":"info","method":"POST","msg":"request","path":"/s/public/api/upload","query":"","remote_addr":"","status":204,"timestamp":"2026-12-03T02:59:41.146510+00:00","user_agent":""}
+{"bytes":0,"duration":0.001984333,"level":"info","method":"POST","msg":"request","path":"/s/public/api/upload","query":"","remote_addr":"","status":204,"timestamp":"2026-12-03T02:59:41.149098+00:00","user_agent":""}
+{"bytes":35,"duration":0.015753833,"level":"info","method":"POST","msg":"request","path":"/s/public/api/upload","query":"","remote_addr":"","status":201,"timestamp":"2026-12-03T02:59:41.165280+00:00","user_agent":""}
+test upload::tests::public_routes_resume_and_abort_multipart_uploads ... ok
+test download::tests::permanent_and_exhausted_transient_errors_leave_no_downloadable_file ... ok
+test upload::tests::direct_relays_bytes_checksum_and_only_adds_v2_album_assets ... ok
+test download::tests::create_checks_permissions_expiration_and_the_whole_selection ... ok
+
+test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.42s
+

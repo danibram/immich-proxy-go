@@ -16,6 +16,8 @@ const scenarios: Scenario[] = [
     getKey: () => seed.shareKey(),
     skipIfMissing: 'DEFAULT_SHARE_KEY required',
     async assert(page, caps) {
+      await page.getByTestId('gallery-item').first().click();
+
       const downloadBtn = page.getByRole('button', { name: 'Download', exact: true });
       if (caps.allowDownload) {
         await expect(downloadBtn).toBeVisible();
@@ -23,7 +25,6 @@ const scenarios: Scenario[] = [
         await expect(downloadBtn).toBeHidden();
       }
 
-      await page.getByTestId('gallery-item').first().click();
       const infoBtn = page.getByRole('button', { name: 'Info', exact: true });
       if (caps.showMetadata) {
         await expect(infoBtn).toBeVisible();
@@ -38,19 +39,21 @@ const scenarios: Scenario[] = [
     getKey: () => seed.overrideOnKey(),
     skipIfMissing: 'OVERRIDE_ON_SHARE_KEY required',
     async assert(page, caps) {
-      const uploadBtn = page.getByRole('button', { name: 'Upload', exact: true });
+      const uploadBtn = page.getByRole('button', { name: 'Add photos', exact: true }).first();
       if (caps.allowUpload) {
         await expect(uploadBtn).toBeVisible();
       } else {
         await expect(uploadBtn).toBeHidden();
       }
 
+      await page.getByTestId('gallery-item').first().click();
       const downloadBtn = page.getByRole('button', { name: 'Download', exact: true });
       if (caps.allowDownload) {
         await expect(downloadBtn).toBeVisible();
       } else {
         await expect(downloadBtn).toBeHidden();
       }
+      await page.keyboard.press('Escape');
     },
   },
   {
@@ -60,8 +63,10 @@ const scenarios: Scenario[] = [
     async assert(page, caps) {
       expect(caps.allowDownload).toBe(false);
       expect(caps.allowUpload).toBe(false);
+      await expect(page.getByRole('button', { name: 'Add photos', exact: true })).toBeHidden();
+      await page.getByTestId('gallery-item').first().click();
       await expect(page.getByRole('button', { name: 'Download', exact: true })).toBeHidden();
-      await expect(page.getByRole('button', { name: 'Upload', exact: true })).toBeHidden();
+      await page.keyboard.press('Escape');
     },
   },
   {

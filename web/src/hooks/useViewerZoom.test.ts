@@ -34,9 +34,9 @@ describe('useViewerZoom', () => {
   it('zooms, caps at 5x and resets when the asset changes', async () => {
     await new Promise<void>((done) => {
       createRoot(async (dispose) => {
-        const [assetId, setAssetId] = createSignal('one');
+        const [asset, setAsset] = createSignal({ id: 'one', name: '' });
         const zoom = useViewerZoom({
-          assetId,
+          assetId: () => asset().id,
           enabled: () => true,
           stageEl: () => makeStage(),
         });
@@ -48,7 +48,11 @@ describe('useViewerZoom', () => {
         expect(zoom.scale()).toBe(5);
         expect(zoom.zoomed()).toBe(true);
 
-        setAssetId('two');
+        setAsset({ id: 'one', name: 'holiday.jpg' });
+        await flushEffects();
+        expect(zoom.scale()).toBe(5);
+
+        setAsset({ id: 'two', name: '' });
         await flushEffects();
         expect(zoom.scale()).toBe(1);
         expect(zoom.transform()).toContain('scale(1)');
@@ -69,12 +73,12 @@ describe('useViewerZoom', () => {
         });
         await flushEffects();
 
-        const pointer = { pointerId: 1, clientX: 100, clientY: 100, currentTarget: stage } as PointerEvent;
+        const pointer = { pointerId: 1, clientX: 100, clientY: 100, currentTarget: stage };
         expect(zoom.onPointerDown(pointer)).toBe(false);
         zoom.onPointerUp(pointer);
 
         const preventDefault = vi.fn();
-        zoom.onWheel({ deltaY: -200, preventDefault } as unknown as WheelEvent);
+        zoom.onWheel({ deltaY: -200, preventDefault });
         expect(preventDefault).toHaveBeenCalledOnce();
         expect(zoom.zoomed()).toBe(true);
         const image = stage.querySelector('img')!;
@@ -90,7 +94,7 @@ describe('useViewerZoom', () => {
           toJSON: () => ({}),
         });
         expect(zoom.onPointerDown(pointer)).toBe(true);
-        expect(zoom.onPointerMove({ ...pointer, clientX: 140 } as PointerEvent)).toBe(true);
+        expect(zoom.onPointerMove({ ...pointer, clientX: 140 })).toBe(true);
         expect(zoom.transform()).toMatch(/translate3d\((?!0px)/);
         dispose();
         done();

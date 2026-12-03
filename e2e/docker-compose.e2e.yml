@@ -44,10 +44,11 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      target: ${IPP_BACKEND:-rust}
     environment:
       IMMICH_URL: http://immich-server:2283
       IPP_PORT: 3000
-      PUBLIC_BASE_URL: http://localhost:8080
+      PUBLIC_BASE_URL: http://localhost:${IPP_E2E_CADDY_PORT:-8080}
       IPP_OPTIONS_ALLOW_DOWNLOAD: "${IPP_OPTIONS_ALLOW_DOWNLOAD:-true}"
       IPP_OPTIONS_SHOW_METADATA: "${IPP_OPTIONS_SHOW_METADATA:-true}"
       IPP_COOKIE_SECRET: e2e-cookie-secret-change-me
@@ -74,7 +75,7 @@ services:
     depends_on:
       - proxy
     ports:
-      - "8080:80"
+      - "127.0.0.1:${IPP_E2E_CADDY_PORT:-8080}:80"
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
     restart: unless-stopped
@@ -87,7 +88,7 @@ services:
     depends_on:
       - proxy
     ports:
-      - "8082:80"
+      - "127.0.0.1:${IPP_E2E_CHUNKED_PORT:-8082}:80"
     volumes:
       - ./caddy/Caddyfile.chunked:/etc/caddy/Caddyfile:ro
     restart: unless-stopped
@@ -106,21 +107,22 @@ services:
       CADDY_MAX_BYTES: "2097152"
     volumes:
       - ./scripts:/scripts:ro
-      - ./runtime:/runtime
+      - "${IPP_E2E_RUNTIME:-./runtime}:/runtime"
 
   traefik:
-    image: traefik:v3.1
+    image: traefik:v3.6
     profiles: ["traefik"]
     depends_on:
       - proxy
     command:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
+      - "--providers.docker.constraints=Label(`com.docker.compose.project`, `${COMPOSE_PROJECT_NAME:-immich-public-proxy-e2e}`)"
       - --entrypoints.web.address=:80
       - --api.dashboard=false
       - --log.level=ERROR
     ports:
-      - "8081:80"
+      - "127.0.0.1:${IPP_E2E_TRAEFIK_PORT:-8081}:80"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     restart: unless-stopped
@@ -134,7 +136,7 @@ services:
     entrypoint: ["/bin/bash", "/scripts/seed-immich.sh"]
     volumes:
       - ./scripts:/scripts:ro
-      - ./runtime:/runtime
+      - "${IPP_E2E_RUNTIME:-./runtime}:/runtime"
 
   tester:
     build:
@@ -145,7 +147,7 @@ services:
     entrypoint: ["/bin/bash", "/scripts/assert-proxy.sh"]
     volumes:
       - ./scripts:/scripts:ro
-      - ./runtime:/runtime
+      - "${IPP_E2E_RUNTIME:-./runtime}:/runtime"
 
 volumes:
   immich-library:

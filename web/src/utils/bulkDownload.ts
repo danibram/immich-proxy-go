@@ -4,7 +4,12 @@ import type { Asset } from '~/api/types';
 
 export type DownloadSource = 'header' | 'selection';
 
-export type DownloadStatus = 'starting' | 'processing' | 'ready';
+export type DownloadStatus = 'starting' | 'processing' | 'packaging' | 'transferring' | 'ready' | 'failed';
+
+export interface DownloadMedia {
+  getOriginalUrl: typeof api.getOriginalUrl;
+  downloadAsZip: (...args: Parameters<typeof api.downloadAsZip>) => Promise<string | Blob>;
+}
 
 export interface DownloadMedia {
   getOriginalUrl: typeof api.getOriginalUrl;
@@ -27,12 +32,6 @@ export const emptyDownloadState = (): DownloadState => ({
   downloadUrl: '',
 });
 
-function toDownloadStatus(status: string): DownloadStatus {
-  if (status === 'processing') return 'processing';
-  if (status === 'ready') return 'ready';
-  return 'starting';
-}
-
 /**
  * Save a proxied URL to disk. We fetch it as a blob (Sec-Fetch-Dest: empty)
  * and click a synthetic <a download>, instead of window.open()-ing the URL.
@@ -40,8 +39,12 @@ function toDownloadStatus(status: string): DownloadStatus {
  * protection rejects with "Direct access not allowed" — so window.open
  * breaks every download on shares that enable it.
  */
-export async function saveUrl(url: string, fallbackName: string): Promise<void> {
-  const { blob, filename } = await api.fetchDownload(url);
+export async function saveUrl(
+  url: string,
+  fallbackName: string,
+  onProgress?: Parameters<typeof api.fetchDownload>[1]
+): Promise<void> {
+  const { blob, filename } = await api.fetchDownload(url, onProgress);
   saveBlob(blob, filename || fallbackName);
 }
 
@@ -93,18 +96,23 @@ export async function downloadAssets(
     const archive = await media.downloadAsZip(
       assetList.map((a) => a.id),
       (progress, total, status) => {
+        if (status === 'ready') return;
         onProgress({
           isOpen: true,
           progress,
           total,
-          status: toDownloadStatus(status),
+          status: status === 'processing' && progress === total ? 'packaging' : status,
           downloadUrl: '',
         });
       }
     );
     const filename = 'immich-download.zip';
     if (typeof archive === 'string') {
-      await saveUrl(archive, filename);
+      const reportTransfer = (progress: number, total: number) => {
+        onProgress({ isOpen: true, progress, total, status: 'transferring', downloadUrl: archive });
+      };
+      reportTransfer(0, 0);
+      await saveUrl(archive, filename, reportTransfer);
     } else {
       saveBlob(archive, filename);
     }
@@ -119,6 +127,6 @@ export async function downloadAssets(
   } catch (error) {
     console.error('Failed to download ZIP:', error);
     track('download_failed', { source, asset_count: assetList.length, zip: true });
-    onProgress(emptyDownloadState());
+    onProgress({ ...emptyDownloadState(), isOpen: true, status: 'failed' });
   }
 }

@@ -8,3 +8,9 @@ web/test-results
 proxy/.omc
 .DS_Store
 *.log
+
+proxy-rs/target
+.env
+e2e/runtime
+web/dist
+docs/rust-parity

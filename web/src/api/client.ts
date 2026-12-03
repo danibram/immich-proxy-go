@@ -240,6 +240,28 @@ export interface DownloadJobStatus {
   error?: string;
 }
 
+type ZipPreparationStatus = 'starting' | 'processing' | 'ready';
+
+type ShareAccess = Pick<SharedLink, 'id' | 'expiresAt'>;
+
+function isShareAccess(value: unknown): value is ShareAccess {
+  if (typeof value !== 'object' || value === null) return false;
+  if (!('id' in value) || typeof value.id !== 'string' || value.id.length === 0) return false;
+  if (!('expiresAt' in value)) return false;
+  const { expiresAt } = value;
+  return expiresAt === null || (typeof expiresAt === 'string' && Number.isFinite(Date.parse(expiresAt)));
+}
+
+function requiresPassword(body: string): boolean {
+  try {
+    const data: unknown = JSON.parse(body);
+    return typeof data === 'object' && data !== null &&
+      'passwordRequired' in data && data.passwordRequired === true;
+  } catch {
+    return false;
+  }
+}
+
 class ApiClient {
   private baseUrl: string = '';
   private shareKey: string = '';
@@ -267,30 +289,26 @@ class ApiClient {
 
     if (!response.ok) {
       const body = await response.text();
-      if (response.status === 401) {
-        try {
-          const data = JSON.parse(body) as { passwordRequired?: boolean };
-          if (data.passwordRequired) {
-            throw new PasswordRequiredError();
-          }
-        } catch (error) {
-          if (error instanceof PasswordRequiredError) {
-            throw error;
-          }
-        }
-      }
+      if (response.status === 401 && requiresPassword(body)) throw new PasswordRequiredError();
       throw new ApiError(response.status, body);
     }
 
     return response.json();
   }
 
-  async getSharedLink(): Promise<SharedLink> {
-    return this.request<SharedLink>('/shared-links/me');
+  async checkShareAccess(signal: AbortSignal): Promise<ShareAccess> {
+    const data = await this.request<unknown>('/shared-links/me?accessOnly=1', { signal, cache: 'no-store' });
+    if (!isShareAccess(data)) throw new Error('Invalid share access response');
+    return { id: data.id, expiresAt: data.expiresAt };
   }
 
-  async validatePassword(password: string): Promise<boolean> {
+  async getSharedLink(signal?: AbortSignal): Promise<SharedLink> {
+    return this.request<SharedLink>('/shared-links/me', { signal });
+  }
+
+  async validatePassword(password: string, signal?: AbortSignal): Promise<boolean> {
     const response = await this.request<{ valid: boolean }>('/shared-links/me/password', {
+      signal,
       method: 'POST',
       body: JSON.stringify({ password }),
     });
@@ -299,8 +317,8 @@ class ApiClient {
 
   // Full asset details (EXIF, original filename). Immich v3 album listings
   // no longer include these, so the viewer fetches them lazily per asset.
-  async getAsset(assetId: string): Promise<Asset> {
-    return this.request<Asset>(`/assets/${assetId}`);
+  async getAsset(assetId: string, signal?: AbortSignal): Promise<Asset> {
+    return this.request<Asset>(`/assets/${assetId}`, { signal });
   }
 
   // The extension makes the URL eligible for Cloudflare's DEFAULT edge cache
@@ -347,19 +365,38 @@ class ApiClient {
   // location) sends Sec-Fetch-Dest: document, which hotlink protection blocks
   // with "Direct access not allowed". Returns the blob plus the server's
   // suggested filename (from Content-Disposition) when present.
-  async fetchDownload(url: string): Promise<{ blob: Blob; filename?: string }> {
+  async fetchDownload(
+    url: string,
+    onProgress?: (receivedBytes: number, totalBytes: number) => void
+  ): Promise<{ blob: Blob; filename?: string }> {
     const response = await fetch(url, { credentials: 'include' });
     if (!response.ok) {
       throw new ApiError(response.status, await response.text());
     }
-    const blob = await response.blob();
-    return { blob, filename: filenameFromContentDisposition(response.headers.get('Content-Disposition')) };
+    const filename = filenameFromContentDisposition(response.headers.get('Content-Disposition'));
+    if (!onProgress || !response.body || typeof TransformStream === 'undefined') {
+      return { blob: await response.blob(), filename };
+    }
+
+    const contentLength = Number(response.headers.get('Content-Length'));
+    const total = Number.isSafeInteger(contentLength) && contentLength > 0 && !response.headers.get('Content-Encoding')
+      ? contentLength
+      : 0;
+    let received = 0;
+    const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        onProgress(received, total);
+        controller.enqueue(chunk);
+      },
+    }));
+    return { blob: await new Response(body, { headers: response.headers }).blob(), filename };
   }
 
   // Download with progress tracking - returns the download URL when ready
   async downloadAsZip(
     assetIds: string[],
-    onProgress?: (progress: number, total: number, status: string) => void
+    onProgress?: (progress: number, total: number, status: ZipPreparationStatus) => void
   ): Promise<string> {
     // Start the job
     onProgress?.(0, assetIds.length, 'starting');

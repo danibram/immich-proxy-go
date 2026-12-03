@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/danibram/immich-proxy-go/internal/config"
@@ -172,7 +171,6 @@ func (h *ShareHandler) processDownloadJob(job *DownloadJob, assetIDs []string, a
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	var completed atomic.Int32
 	var firstFailure error
 	var failureOnce sync.Once
 	workerCount := min(downloadWorkerLimit, len(assetIDs))
@@ -195,8 +193,7 @@ func (h *ShareHandler) processDownloadJob(job *DownloadJob, assetIDs []string, a
 					continue
 				}
 				staged[task.index] = result
-				progress := int(completed.Add(1))
-				downloadJobManager.UpdateProgress(job.ID, progress)
+				downloadJobManager.MarkAssetStaged(job.ID)
 			}
 		}()
 	}
@@ -321,7 +318,6 @@ func (h *ShareHandler) stageDownloadAsset(
 		}
 
 		if resp.StatusCode != http.StatusOK {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
 			_ = resp.Body.Close()
 			lastErr = fmt.Errorf("asset %s returned HTTP %d", asset.ID, resp.StatusCode)
 			if !isRetryableDownloadStatus(resp.StatusCode) {
@@ -336,7 +332,7 @@ func (h *ShareHandler) stageDownloadAsset(
 			_ = resp.Body.Close()
 			return stagedDownload{}, createErr
 		}
-		_, copyErr := io.Copy(file, resp.Body)
+		copyErr := copyWithIdleTimeout(file, resp.Body, mediaIdleTimeout)
 		bodyCloseErr := resp.Body.Close()
 		fileCloseErr := file.Close()
 		if copyErr != nil || bodyCloseErr != nil || fileCloseErr != nil {

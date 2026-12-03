@@ -11,7 +11,7 @@ WORKDIR /app/web
 COPY web/package*.json ./
 
 # Install dependencies
-RUN npm install
+RUN npm ci
 
 # Copy source files
 COPY web/ ./
@@ -46,8 +46,16 @@ COPY proxy/ ./
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     go build -a -installsuffix cgo -o /app/immich-proxy ./cmd/server/
 
+FROM rust:1.91-alpine AS rust-builder
+RUN apk add --no-cache musl-dev
+WORKDIR /app/proxy-rs
+COPY proxy-rs/Cargo.toml proxy-rs/Cargo.lock ./
+COPY proxy-rs/src/ ./src/
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo build --locked --release && cp target/release/immich-public-proxy /app/immich-proxy
+
 # Stage 3: Final image
-FROM alpine:3.19
+FROM alpine:3.19 AS runtime
 
 WORKDIR /app
 
@@ -56,9 +64,6 @@ RUN apk --no-cache add ca-certificates tzdata
 
 # Create non-root user
 RUN adduser -D -g '' appuser
-
-# Copy the binary from go-builder
-COPY --from=go-builder /app/immich-proxy /app/immich-proxy
 
 # Copy the web UI from web-builder
 COPY --from=web-builder /app/web/dist /app/web/dist
@@ -79,3 +84,10 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
 # Run the proxy
 ENTRYPOINT ["/app/immich-proxy"]
 CMD ["--web-dir", "/app/web/dist"]
+
+FROM runtime AS go
+# Copy the binary from go-builder
+COPY --from=go-builder /app/immich-proxy /app/immich-proxy
+
+FROM runtime AS rust
+COPY --from=rust-builder /app/immich-proxy /app/immich-proxy

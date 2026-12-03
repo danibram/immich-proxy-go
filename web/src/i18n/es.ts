@@ -8,6 +8,7 @@ export const es: Messages = {
   share: {
     documentTitleFallback: 'Álbum compartido',
     loading: 'Cargando álbum…',
+    accessEnded: 'Ya no tienes acceso a este álbum.',
     unableToLoad: 'No se pudo cargar',
     tryAgain: 'Reintentar',
     loadFailed: 'No se pudo cargar el enlace compartido',
@@ -97,7 +98,11 @@ export const es: Messages = {
   },
   downloadProgress: {
     ready: 'Descarga lista',
-    compressing: 'Comprimiendo archivos',
+    preparingFiles: 'Preparando archivos',
+    packaging: 'Creando el ZIP',
+    transferring: 'Descargando el ZIP',
+    failed: 'No se pudo descargar el ZIP',
+    receivedMB: (mb: string) => `${mb} MB recibidos`,
     itemsZip: (n: number) => `${n} ${n === 1 ? 'elemento' : 'elementos'} · ZIP`,
     preparing: (done: number, total: number) => `Preparando ${done} / ${total}`,
     starting: 'Iniciando descarga…',

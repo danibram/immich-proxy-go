@@ -1,0 +1,53 @@
+2026-12-03 03:06:14 UTC
+bc26405f01bd7c3b81467a3c7fa0bc4c0df0c33b
+Darwin arm64
+go version go1.24.1 darwin/arm64
+rustc 1.91.0 (f8297e351 2025-10-28)
+cargo 1.91.0 (ea2d97820 2025-10-10)
+v26.0.0
+Version 1.58.1
+Docker client 29.5.1 / server 29.9.3 linux/arm64
+Docker Compose version v5.7.0
+[ipp-parity-go-85g4-proxy:latest] sha256:2b6c46cafeb30e1bd326a5b2e55465232c03855816f9198a5950395db5338c83 [ipp-parity-go-85g4-proxy@sha256:2b6c46cafeb30e1bd326a5b2e55465232c03855816f9198a5950395db5338c83]
+[ipp-parity-rs-85g4-proxy:latest] sha256:cd863e6ef7206cefbf0284867165de286898edff4133240768954786f5aec620 [ipp-parity-rs-85g4-proxy@sha256:cd863e6ef7206cefbf0284867165de286898edff4133240768954786f5aec620]
+[ipp-parity-rust:local] sha256:52011a501a8488f1b3ca36be411e442c7b0a37f676096129ff9529a4e2830b96 [ipp-parity-rust@sha256:52011a501a8488f1b3ca36be411e442c7b0a37f676096129ff9529a4e2830b96]
+[ghcr.io/immich-app/immich-server:release] sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd [ghcr.io/immich-app/immich-server@sha256:fc880c1bf665b4aab1e74c15e56ab871225989cd546536e6b77e771869af06bd]
+[ghcr.io/immich-app/immich-server:v2] sha256:c15bff75068effb03f4355997d03dc7e0fc58720c2b54ad6f7f10d1bc57efaa5 [ghcr.io/immich-app/immich-server@sha256:c15bff75068effb03f4355997d03dc7e0fc58720c2b54ad6f7f10d1bc57efaa5]
+[caddy:2.9.1-alpine] sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0 [caddy@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0]
+[traefik:v3.6] sha256:31267173a15b4944e797a76ffd9c419707c8d8b32fe5b610f80cd0cfa05f372d [traefik@sha256:31267173a15b4944e797a76ffd9c419707c8d8b32fe5b610f80cd0cfa05f372d]
+[python:3.13-alpine] sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e [python@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e]
+ipp-parity-go-85g4-proxy:latest
+a2b637f90f172d8e47f6a9c2a0aa3b01a55a327ebcef2e22b01a0d7d386a3afe  /app/immich-proxy
+ipp-parity-rs-85g4-proxy:latest
+09ff55e6a3cdc3864b4fcb6693a1f7411a32fb415689db8ca56fd6685e6fc46b  /app/immich-proxy
+ipp-parity-rust:local
+09ff55e6a3cdc3864b4fcb6693a1f7411a32fb415689db8ca56fd6685e6fc46b  /app/immich-proxy
+Version:      3.6.25
+Codename:     ramequin
+Go version:   go1.26.5
+Built:        2026-07-31T12:26:11Z
+OS/Arch:      linux/arm64
+Immich v3.4.2 b6b4b80df113656bfa4872cab31c7319e89438a9
+Immich v2.7.5 95e57a24cb11b4bcff39b770ae2d81443434c210
+[ipp-parity-v2ui-go-85g4-proxy:latest] sha256:e1173c1434653aee6ecb1262206a3b38fc7c816787ef07800dcdb7050e122782
+a2b637f90f172d8e47f6a9c2a0aa3b01a55a327ebcef2e22b01a0d7d386a3afe  /app/immich-proxy
+[ipp-parity-v2ui-rust-85g4-proxy:latest] sha256:2791c89260f4b1a1349a192136ec0341d903f9e3df47f7d20a9555409197d03a
+09ff55e6a3cdc3864b4fcb6693a1f7411a32fb415689db8ca56fd6685e6fc46b  /app/immich-proxy
+[ipp-parity-go:integrated] sha256:6a344ff22fb0502b75f8a1e58220ce10e1a153f8ba5f576e0fcb3aa8a1229597
+a2b637f90f172d8e47f6a9c2a0aa3b01a55a327ebcef2e22b01a0d7d386a3afe  /app/immich-proxy
+[ipp-parity-rust:integrated] sha256:e3894691612bc4f5b0f572dd6e71d4d6b99e8cf0b4f813f6c4b54f450d13d2c0
+09ff55e6a3cdc3864b4fcb6693a1f7411a32fb415689db8ca56fd6685e6fc46b  /app/immich-proxy
+
+Imágenes de entrega
+[ipp-parity-go:checkout] sha256:4e7409f2674ba9bcc42b47bcea9c36f1fb3cbcd64d9668c99f6cadec2b5f563f
+a2b637f90f172d8e47f6a9c2a0aa3b01a55a327ebcef2e22b01a0d7d386a3afe  /app/immich-proxy
+[ipp-checkout-v2-go-85g4-proxy:latest] sha256:aad1fb505659da2c57c660f5d77dbadf0c1e28303455065259b8248bc0e5ecae
+a2b637f90f172d8e47f6a9c2a0aa3b01a55a327ebcef2e22b01a0d7d386a3afe  /app/immich-proxy
+[ipp-checkout-v3-go-85g4-proxy:latest] sha256:6c50a36351f39bfb242b7a9d8e33b88b30da56fa475b05631ced6ab01963256b
+a2b637f90f172d8e47f6a9c2a0aa3b01a55a327ebcef2e22b01a0d7d386a3afe  /app/immich-proxy
+[ipp-parity-rust:checkout] sha256:632ef99636838d6a9b6ea28cbabbda442ac3695e565c09981575f04bd933bfbd
+09ff55e6a3cdc3864b4fcb6693a1f7411a32fb415689db8ca56fd6685e6fc46b  /app/immich-proxy
+[ipp-checkout-v2-rust-85g4-proxy:latest] sha256:b5343a6780a67622fbfe61a250f70864cbeacffcb2e6752ec0adbbca1a3e455d
+09ff55e6a3cdc3864b4fcb6693a1f7411a32fb415689db8ca56fd6685e6fc46b  /app/immich-proxy
+[ipp-checkout-v3-rust-85g4-proxy:latest] sha256:a7b196397143177ea776d6efe8e9293e0808379261eaf7ab55bd14319188367f
+09ff55e6a3cdc3864b4fcb6693a1f7411a32fb415689db8ca56fd6685e6fc46b  /app/immich-proxy

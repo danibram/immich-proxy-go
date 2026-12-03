@@ -1,0 +1,681 @@
+use axum::{
+    Json, Router,
+    body::{Body, Bytes, to_bytes},
+    extract::State,
+    routing::{get, post, put},
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    sync::{Mutex, atomic::AtomicUsize},
+};
+use tempfile::{TempDir, tempdir};
+
+use super::*;
+
+const MATCH: &str = "a9993e364706816aba3e25717850c26c9cd0d89d";
+const MATCH_B64: &str = "qZk+NkcGgWq6PiVxeFDCbJzQ2J0=";
+const MISS: &str = "0000000000000000000000000000000000000000";
+
+fn credentials(key: &str) -> Credentials {
+    Credentials {
+        key: key.into(),
+        password: String::new(),
+        slug: false,
+        ..Default::default()
+    }
+}
+
+fn first(name: &str, checksum: &str, size: u64) -> Metadata {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-upload-filename", name.parse().unwrap());
+    headers.insert(
+        "x-upload-content-type",
+        "image/PNG; charset=binary".parse().unwrap(),
+    );
+    headers.insert("x-upload-checksum", checksum.parse().unwrap());
+    Metadata::parse(&headers, size).unwrap()
+}
+
+fn range(index: u64, total: u64, length: u64) -> Range {
+    Range {
+        index,
+        total,
+        length,
+    }
+}
+
+fn open(dir: &TempDir, ttl: Duration) -> Arc<Spool> {
+    Spool::open(dir.path().into(), 2, 8, 2, 1, ttl).unwrap()
+}
+
+#[tokio::test]
+async fn retries_parallel_chunks_and_sealed_files_have_distinct_owners() {
+    let dir = tempdir().unwrap();
+    let spool = open(&dir, Duration::from_secs(60));
+    let key = session_key(&credentials("share-a"), "upload-id");
+    let start = || spool.begin(key.clone(), range(0, 5, 2), Some(first("x.png", "", 5)));
+    let write = start().unwrap();
+    assert_eq!(start().err().unwrap().0, StatusCode::CONFLICT);
+    assert_eq!(
+        write.receive(Body::from("a")).await.err().unwrap().0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+
+    assert!(
+        start()
+            .unwrap()
+            .receive(Body::from("xx"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        start()
+            .unwrap()
+            .receive(Body::from("ab"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let last = spool.begin(key.clone(), range(2, 5, 1), None).unwrap();
+    let middle = spool.begin(key.clone(), range(1, 5, 2), None).unwrap();
+    assert!(last.receive(Body::from("e")).await.unwrap().is_none());
+    let old_rewrite = start().unwrap();
+    let sealed = middle.receive(Body::from("cd")).await.unwrap().unwrap();
+    assert!(
+        start()
+            .unwrap()
+            .receive(Body::from("zz"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        old_rewrite.receive(Body::from("yy")).await.err().unwrap().0,
+        StatusCode::NOT_FOUND
+    );
+    spool.abort(&key);
+    assert_eq!(fs::read(sealed.chunk(0)).unwrap(), b"ab");
+    assert_eq!(fs::read(sealed.chunk(1)).unwrap(), b"cd");
+    assert_eq!(fs::read(sealed.chunk(2)).unwrap(), b"e");
+    drop(sealed);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn checksums_and_disk_sizes_are_checked_before_forwarding() {
+    let dir = tempdir().unwrap();
+    let spool = open(&dir, Duration::from_secs(60));
+    for checksum in [MATCH, MATCH_B64, MISS] {
+        let key = session_key(&credentials("share"), "upload-id");
+        spool
+            .begin(
+                key.clone(),
+                range(0, 3, 2),
+                Some(first("x.png", checksum, 3)),
+            )
+            .unwrap()
+            .receive(Body::from("ab"))
+            .await
+            .unwrap();
+        let session = spool
+            .begin(key, range(1, 3, 1), None)
+            .unwrap()
+            .receive(Body::from("c"))
+            .await
+            .unwrap()
+            .unwrap();
+        let verdict = forward::verify(&session).await;
+        if checksum == MISS {
+            assert_eq!(verdict.unwrap_err().0, StatusCode::UNPROCESSABLE_ENTITY);
+        } else {
+            verdict.unwrap();
+        }
+        fs::write(session.chunk(1), []).unwrap();
+        assert_eq!(
+            forward::verify(&session).await.unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn expiry_and_abort_release_slots_and_scopes() {
+    let dir = tempdir().unwrap();
+    let spool = open(&dir, Duration::from_millis(10));
+    let key = session_key(&credentials("same-name"), "upload-id");
+    let mut other = key.clone();
+    other.slug = true;
+    let make = |k| spool.begin(k, range(0, 4, 2), Some(first("x.png", "", 4)));
+    make(key.clone())
+        .unwrap()
+        .receive(Body::from("ab"))
+        .await
+        .unwrap();
+    let continuation = |k| spool.begin(k, range(1, 4, 2), None);
+    assert_eq!(
+        continuation(other.clone()).err().unwrap().0,
+        StatusCode::NOT_FOUND
+    );
+    let mut second = key.clone();
+    second.id = "second-id".into();
+    assert_eq!(
+        make(second.clone()).err().unwrap().0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let write = make(other.clone()).unwrap();
+    assert_eq!(
+        make(session_key(&credentials("third"), "upload-id"))
+            .err()
+            .unwrap()
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    spool.abort(&other);
+    assert_eq!(
+        write.receive(Body::from("ab")).await.err().unwrap().0,
+        StatusCode::NOT_FOUND
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    spool.sweep();
+    assert_eq!(continuation(key).err().unwrap().0, StatusCode::NOT_FOUND);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    drop(make(second).unwrap());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn sealed_session_counts_against_disk_budget_until_forward_finishes() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::open(dir.path().into(), 2, 2, 1, 1, Duration::from_secs(60)).unwrap();
+    let make = || {
+        spool.begin(
+            session_key(&credentials("s"), "upload-id"),
+            range(0, 2, 2),
+            Some(first("x.png", "", 2)),
+        )
+    };
+    let sealed = make()
+        .unwrap()
+        .receive(Body::from("ab"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(make().err().unwrap().0, StatusCode::TOO_MANY_REQUESTS);
+    drop(sealed);
+    drop(make().unwrap());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn startup_preserves_foreign_directories_and_clears_previous_uploads() {
+    let root = tempdir().unwrap();
+    let stale = root
+        .path()
+        .join("1234567890abcdef-upload-id-abcdef1234567890");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("0.chunk"), b"abcd").unwrap();
+    let foreign = root.path().join("photos");
+    fs::create_dir(&foreign).unwrap();
+    let open = || Spool::open(root.path().into(), 2, 8, 1, 1, Duration::from_secs(60));
+    assert!(open().is_err());
+    assert!(foreign.is_dir() && stale.is_dir());
+    fs::remove_dir(foreign).unwrap();
+    fs::write(stale.join("photo.png"), b"keep").unwrap();
+    assert!(open().is_err());
+    assert_eq!(fs::read(stale.join("photo.png")).unwrap(), b"keep");
+    fs::remove_file(stale.join("photo.png")).unwrap();
+    drop(open().unwrap());
+    assert!(!stale.exists());
+}
+
+#[test]
+fn headers_validate_sizes_and_normalize_media_metadata() {
+    let mut headers = HeaderMap::new();
+    for (input, status) in [
+        ("bytes */3", 400),
+        ("bytes 0-3/3", 400),
+        ("bytes 1-2/3", 400),
+        ("bytes 0-0/3", 400),
+        ("bytes 0-1/9", 413),
+        ("bytes 0-9223372036854775807/1", 400),
+    ] {
+        headers.insert("content-range", input.parse().unwrap());
+        assert_eq!(
+            Range::parse(&headers, 2, 8).err().unwrap().0.as_u16(),
+            status
+        );
+    }
+    headers.insert("content-range", "bytes 2-2/3".parse().unwrap());
+    headers.insert("content-length", "2".parse().unwrap());
+    assert_eq!(Range::parse(&headers, 2, 8).err().unwrap().0.as_u16(), 400);
+    let meta = first(r"C:\some\file.png", MATCH_B64, 3);
+    assert_eq!(meta.name, "file.png");
+    assert_eq!(meta.mime, "image/png");
+    assert!(chrono::DateTime::parse_from_rfc3339(&meta.created).is_ok());
+    assert!(!valid_id("x") && valid_id("A_B-c123"));
+}
+
+#[derive(Default)]
+struct Immich {
+    uploads: Mutex<Vec<(HeaderMap, Bytes)>>,
+    album_adds: Mutex<Vec<Value>>,
+    probes: AtomicUsize,
+    peak: AtomicUsize,
+    version_three: bool,
+}
+
+async fn link(headers: HeaderMap) -> Json<Value> {
+    let share = header(&headers, "x-immich-share-key");
+    let mut link =
+        json!({"type":"ALBUM", "allowUpload":share != "readonly", "album":{"id":"fixture-album"}});
+    if share == "expired" {
+        link["expiresAt"] = "2020-01-01T00:00:00Z".into();
+    }
+    Json(link)
+}
+
+async fn asset(State(mock): State<Arc<Immich>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = to_bytes(body, 3 * MIB as usize).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let checksum = header(&parts.headers, "x-immich-checksum");
+    if bytes.windows(9).any(|s| s == b"probe.xyz") {
+        let active = mock.probes.fetch_add(1, Ordering::SeqCst) + 1;
+        mock.peak.fetch_max(active, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(8)).await;
+        mock.probes.fetch_sub(1, Ordering::SeqCst);
+        return match checksum {
+            MATCH => Json(json!({"status":"duplicate", "id":"existing-id"})).into_response(),
+            MATCH_B64 => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            _ => StatusCode::BAD_REQUEST.into_response(),
+        };
+    }
+    match header(&parts.headers, "x-immich-share-key") {
+        "duplicate" => {
+            return Json(json!({"status":"duplicate","id":"existing-id"})).into_response();
+        }
+        "upstream-error" => return (StatusCode::SERVICE_UNAVAILABLE, "try later").into_response(),
+        _ => {}
+    }
+    mock.uploads.lock().unwrap().push((parts.headers, bytes));
+    (
+        StatusCode::CREATED,
+        [("x-fixture", "yes")],
+        Json(json!({"id":"asset-id"})),
+    )
+        .into_response()
+}
+
+async fn fixture(version_three: bool) -> (App, Arc<Immich>, TempDir) {
+    let mock = Arc::new(Immich {
+        version_three,
+        ..Default::default()
+    });
+    let server = Router::new()
+        .route("/api/shared-links/me", get(link))
+        .route(
+            "/api/shared-links/login",
+            post(|State(m): State<Arc<Immich>>| async move {
+                if m.version_three {
+                    StatusCode::UNAUTHORIZED
+                } else {
+                    StatusCode::NOT_FOUND
+                }
+            }),
+        )
+        .route(
+            "/api/albums/fixture-album/assets",
+            put(
+                |State(m): State<Arc<Immich>>, Json(add): Json<Value>| async move {
+                    m.album_adds.lock().unwrap().push(add);
+                    StatusCode::OK
+                },
+            ),
+        )
+        .route("/api/assets", post(asset))
+        .with_state(mock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dirs = tempdir().unwrap();
+    let mut cfg = Config::default();
+    cfg.immich.url = format!("http://{}", listener.local_addr().unwrap());
+    cfg.security.upload_spool_dir = dirs.path().to_str().unwrap().into();
+    cfg.security.max_upload_size = 1;
+    cfg.security.upload_chunk_size = 1;
+    let app = crate::AppState::new(cfg, dirs.path().into()).unwrap();
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    (app, mock, dirs)
+}
+
+fn request(data: impl Into<Body>) -> Request {
+    Request::new(data.into())
+}
+
+#[tokio::test]
+async fn direct_relays_bytes_checksum_and_only_adds_v2_album_assets() {
+    for version_three in [true, false] {
+        let (app, mock, _dir) = fixture(version_three).await;
+        let mut req = request("abc");
+        req.headers_mut()
+            .insert("content-type", "image/png".parse().unwrap());
+        req.headers_mut()
+            .insert("x-immich-checksum", MATCH.parse().unwrap());
+        let res = direct(app.clone(), credentials("public"), req).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+        assert_eq!(res.headers()["x-fixture"], "yes");
+        assert_eq!(mock.uploads.lock().unwrap()[0].1.as_ref(), b"abc");
+        assert_eq!(
+            mock.uploads.lock().unwrap()[0].0["x-immich-checksum"],
+            MATCH
+        );
+        let adds = mock.album_adds.lock().unwrap();
+        if version_three {
+            assert!(adds.is_empty());
+        } else {
+            assert_eq!(&*adds, &[json!({"ids":["asset-id"]})]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn check_bounds_parallel_probes_preserves_order_and_fails_open() {
+    let (app, mock, _dir) = fixture(true).await;
+    let files: Vec<_> = (0..21)
+        .map(|i| json!({"name":i.to_string(),"checksum":([MATCH,MISS,MATCH_B64][i%3])}))
+        .collect();
+    let req = request(json!({"files":files}).to_string());
+    let resp = check(app, credentials("public"), req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let result: Value =
+        serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
+    for (i, row) in result["results"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(row["name"], files[i]["name"]);
+        assert_eq!(row["checksum"], files[i]["checksum"]);
+        assert_eq!(row["exists"], i % 3 == 0);
+        assert_eq!(
+            row["assetId"].as_str(),
+            (i % 3 == 0).then_some("existing-id")
+        );
+    }
+    assert!((2..=8).contains(&mock.peak.load(Ordering::SeqCst)));
+    assert!(mock.uploads.lock().unwrap().is_empty());
+}
+
+fn chunk_request(bytes: &'static str, content_range: &str, checksum: &str) -> Request {
+    let mut req = request(bytes);
+    for (name, value) in [
+        ("content-range", content_range),
+        ("x-upload-id", "upload-id"),
+        ("x-upload-filename", "../file.png"),
+        ("x-upload-content-type", "image/png"),
+        ("x-upload-checksum", checksum),
+    ] {
+        req.headers_mut().insert(name, value.parse().unwrap());
+    }
+    req
+}
+
+#[tokio::test]
+async fn chunk_handler_verifies_and_forwards_multipart_with_file_metadata() {
+    let (app, mock, dir) = fixture(true).await;
+    for (checksum, status) in [(MATCH_B64, 201), (MISS, 422)] {
+        let res = chunk(
+            app.clone(),
+            credentials("public"),
+            chunk_request("abc", "bytes 0-2/3", checksum),
+        )
+        .await;
+        assert_eq!(res.status().as_u16(), status);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    let uploads = mock.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 1);
+    let (headers, bytes) = &uploads[0];
+    assert_eq!(headers["x-immich-checksum"], MATCH_B64);
+    let payload = std::str::from_utf8(bytes).unwrap();
+    assert!(payload.contains("filename=\"file.png\"") && payload.contains("\r\n\r\nabc\r\n"));
+    for field in [
+        "deviceId",
+        "deviceAssetId",
+        "fileCreatedAt",
+        "fileModifiedAt",
+    ] {
+        assert!(payload.contains(&format!("name=\"{field}\"")));
+    }
+}
+
+#[tokio::test]
+async fn rejected_uploads_do_not_reach_the_asset_endpoint() {
+    let (app, mock, dir) = fixture(true).await;
+    for (key, status) in [("readonly", 403), ("expired", 410)] {
+        assert_eq!(
+            direct(app.clone(), credentials(key), request(""))
+                .await
+                .status()
+                .as_u16(),
+            status
+        );
+        assert_eq!(
+            check(app.clone(), credentials(key), request("{}"))
+                .await
+                .status()
+                .as_u16(),
+            status
+        );
+        assert_eq!(
+            chunk(
+                app.clone(),
+                credentials(key),
+                chunk_request("abc", "bytes 0-2/3", "")
+            )
+            .await
+            .status()
+            .as_u16(),
+            status
+        );
+        assert_eq!(
+            abort(app.clone(), credentials(key), request(""), "upload-id")
+                .await
+                .status()
+                .as_u16(),
+            status
+        );
+    }
+    for body in [
+        json!({"files":[{"checksum":"bad"}]}),
+        json!({"files":vec![json!({});501]}),
+    ] {
+        assert_eq!(
+            check(
+                app.clone(),
+                credentials("public"),
+                request(body.to_string())
+            )
+            .await
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let mut req = request(vec![0u8; 1 + MIB as usize]);
+    req.headers_mut()
+        .insert("content-type", "video/mp4".parse().unwrap());
+    assert_eq!(
+        direct(app.clone(), credentials("public"), req)
+            .await
+            .status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        direct(app.clone(), credentials("readonly"), request(""))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        direct(app, credentials("public"), request(""))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(mock.uploads.lock().unwrap().is_empty());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn public_routes_resume_and_abort_multipart_uploads() {
+    let (app, mock, dir) = fixture(true).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, crate::server::router(app))
+            .await
+            .unwrap()
+    });
+
+    let mut defaults = HeaderMap::new();
+    defaults.insert("sec-fetch-site", "same-origin".parse().unwrap());
+    defaults.insert("sec-fetch-dest", "empty".parse().unwrap());
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(defaults)
+        .build()
+        .unwrap();
+    let first = Bytes::from(vec![b'a'; MIB as usize]);
+    let first_range = format!("bytes 0-{}/{}", MIB - 1, MIB + 1);
+    let last_range = format!("bytes {0}-{0}/{1}", MIB, MIB + 1);
+    for prefix in ["share", "s"] {
+        let url = format!("{base}/{prefix}/public/api/upload");
+        let start = || {
+            client
+                .post(&url)
+                .header("x-upload-id", "upload-id")
+                .header("content-range", &first_range)
+                .header("x-upload-filename", "fixture.png")
+                .header("x-upload-content-type", "image/png")
+                .body(first.clone())
+                .send()
+        };
+        let finish = || {
+            client
+                .post(&url)
+                .header("x-upload-id", "upload-id")
+                .header("content-range", &last_range)
+                .body("z")
+                .send()
+        };
+        assert_eq!(start().await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            client
+                .delete(format!("{url}/upload-id"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(finish().await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(start().await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(start().await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(finish().await.unwrap().status(), StatusCode::CREATED);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    let uploads = mock.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 2);
+    assert_eq!(uploads[0].0["x-immich-share-key"], "public");
+    assert_eq!(uploads[1].0["x-immich-share-slug"], "public");
+    for (_, body) in uploads.iter() {
+        let start = body.windows(4).position(|s| s == b"\r\n\r\n").unwrap() + 4;
+        assert_eq!(&body[start..start + first.len()], &first[..]);
+        assert_eq!(body[start + first.len()], b'z');
+    }
+}
+
+#[tokio::test]
+async fn disabled_spool_returns_404_before_link_resolution() {
+    let dir = tempdir().unwrap();
+    let mut config = Config::default();
+    config.security.chunked_upload_enabled = false;
+    config.security.upload_spool_dir = dir.path().to_str().unwrap().into();
+    config.immich.url = "http://127.0.0.1:0".into();
+    let app = crate::AppState::new(config, dir.path().into()).unwrap();
+    assert!(!app.uploads.available());
+    assert_eq!(
+        abort(app.clone(), credentials("public"), request(""), "upload-id")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        chunk(app, credentials("public"), request(""))
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn retry_accepts_identical_bytes_with_no_room_for_another_chunk() {
+    let dir = tempdir().unwrap();
+    let spool = Spool::open(dir.path().into(), 2, 3, 1, 1, Duration::from_secs(60)).unwrap();
+    let key = session_key(&credentials("s"), "upload-id");
+    let start = || spool.begin(key.clone(), range(0, 3, 2), Some(first("x.png", "", 3)));
+    start().unwrap().receive(Body::from("ab")).await.unwrap();
+    assert!(
+        start()
+            .unwrap()
+            .receive(Body::from("ab"))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        start()
+            .unwrap()
+            .receive(Body::from("zz"))
+            .await
+            .err()
+            .unwrap()
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let sealed = spool
+        .begin(key, range(1, 3, 1), None)
+        .unwrap()
+        .receive(Body::from("c"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(sealed.chunk(0)).unwrap(), b"ab");
+}
+
+#[tokio::test]
+async fn complete_relays_duplicate_and_error_responses_and_cleans_the_spool() {
+    let (app, mock, dir) = fixture(false).await;
+    for (key, status) in [
+        ("duplicate", StatusCode::OK),
+        ("upstream-error", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let response = chunk(
+            app.clone(),
+            credentials(key),
+            chunk_request("abc", "bytes 0-2/3", MATCH),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        if key == "duplicate" {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"status":"duplicate","id":"existing-id"})
+            );
+        } else {
+            assert_eq!(&body[..], b"try later");
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    assert!(mock.album_adds.lock().unwrap().is_empty());
+}
