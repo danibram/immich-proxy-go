@@ -39,5 +39,5 @@ Key security-related ADRs:
 - [ADR-003: Rate Limiting](adrs/003-rate-limiting.md)
 - [ADR-004: Input Validation](adrs/004-input-validation.md)
 - [ADR-005: CORS Configuration](adrs/005-cors-configuration.md)
-- [ADR-006: Cookie Signing](adrs/006-cookie-signing.md)
+- [ADR-006: Share sessions](adrs/006-cookie-signing.md)
 - [ADR-008: IDOR Protection](adrs/008-idor-protection.md)

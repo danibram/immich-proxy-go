@@ -3,6 +3,7 @@ import io
 import re
 import time
 import zipfile
+from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from pathlib import Path
 
@@ -19,6 +20,7 @@ FILES = {"assetIds": [IMAGE, VIDEO]}
 FORM = {"Content-Type": "image/jpeg"}
 FETCH = {"Sec-Fetch-Dest": "empty", "Sec-Fetch-Site": "same-origin"}
 TABLE = Path(__file__).with_name("routes.tsv")
+LEGACY_COOKIE = "Zml4dHVyZS1wYXNzd29yZA==.9EdOE6KL4Vp9tRnj70IW9WdrKQdx8h3vU0tksHMyPm8="
 
 
 def expect(actual, wanted):
@@ -27,11 +29,12 @@ def expect(actual, wanted):
 
 
 class Run:
-    def __init__(self, server, prefix, observations):
+    def __init__(self, server, prefix, observations, legacy_sessions=False):
         self.port, self.fixture, self.spool, self.tmp = server
         self.prefix = prefix
         self.kind = "key" if prefix == "share" else "slug"
         self.observations = observations
+        self.legacy_sessions = legacy_sessions
         self.context = ""
 
     def base(self, share):
@@ -218,20 +221,107 @@ def password(r):
     r.call("wrong", "POST", base + ME + "/password", 401, {"password": "other"})
     got = r.call("unlock", "POST", base + ME + "/password", 200, {"password": PASSWORD})
     expect(got.json(), {"valid": True})
-    cookie = SimpleCookie(got.headers["set-cookie"])["immich-share-password"]
+    cookie_name = "immich-share-password" if r.legacy_sessions else "immich-share-session"
+    cookie = SimpleCookie(got.headers["set-cookie"])[cookie_name]
     expect(cookie["path"], base)
     expect(cookie["max-age"], "86400")
     expect((bool(cookie["httponly"]), bool(cookie["secure"]), cookie["samesite"].lower()), (True, True, "strict"))
-    legacy = "Zml4dHVyZS1wYXNzd29yZA==.9EdOE6KL4Vp9tRnj70IW9WdrKQdx8h3vU0tksHMyPm8="
-    expect(cookie.value, legacy)
-    header = {"Cookie": f"{cookie.key}={legacy}"}
+    if r.legacy_sessions:
+        expect(cookie.value, LEGACY_COOKIE)
+    else:
+        expect(bool(re.fullmatch(r"[A-Za-z0-9_-]{43}", cookie.value)), True)
+    header = {"Cookie": f"{cookie.key}={cookie.value}"}
     r.call("published cookie", "GET", base + ME, 200, headers=header)
     got = r.call("private thumbnail", "GET", base + THUMBNAIL, 200, headers=header)
     expect(got.headers.get("cache-control"), "private, max-age=45")
     expect(got.body, THUMB["thumbnail"])
-    stale = r.call("public again", "GET", r.base("open") + ME, 200, headers=header)
-    expect(SimpleCookie(stale.headers["set-cookie"])["immich-share-password"].value, "")
     return header
+
+
+def session_isolation(r, header):
+    base = r.base("locked")
+    other = "/s/slug-locked" if r.prefix == "share" else "/share/key-locked"
+    cross = r.call("different protected link", "GET", other + ME, 401, headers=header)
+    expect(cross.headers.get("set-cookie"), None)
+    legacy = {"Cookie": f"immich-share-password={LEGACY_COOKIE}"}
+    rejected = r.call("legacy cookie", "GET", base + ME, 401, headers=legacy)
+    expired = SimpleCookie(rejected.headers["set-cookie"])["immich-share-password"]
+    expect((expired.value, expired["max-age"], expired["path"]), ("", "0", base))
+    expect("no-store" in rejected.headers["cache-control"], True)
+
+    override = {**header, "X-Immich-Share-Password": "wrong"}
+    r.call("wrong password header", "GET", base + ME, 401, headers=override)
+    r.call("cookie still valid", "GET", base + ME, 200, headers=header)
+    r.call("wrong renewal password", "POST", base + ME + "/password", 401,
+           {"password": "other"}, headers=header)
+    r.call("cookie still valid after failed renewal", "GET", base + ME, 200, headers=header)
+
+    share = r.kind + "-locked"
+    if r.fixture.version == 3:
+        try:
+            r.fixture.login_failure[share] = 503
+            r.call("temporary upstream sign-in failure", "GET", base + ME, 502, headers=header)
+            r.fixture.login_failure[share] = 400
+            r.call("generic sign-in 400 does not make the link public", "GET", base + ME, 200, headers=header)
+        finally:
+            del r.fixture.login_failure[share]
+        r.call("session survives upstream sign-in failures", "GET", base + ME, 200, headers=header)
+    r.fixture.denied_media.add(share)
+    try:
+        r.call("link remains authorized during media failure", "GET", base + THUMBNAIL, 401, headers=header)
+    finally:
+        r.fixture.denied_media.remove(share)
+    r.call("session survives media failure", "GET", base + ME, 200, headers=header)
+
+    r.fixture.public_links.add(share)
+    try:
+        public = r.call("anonymous metadata confirms the same link became public", "GET", base + ME, 200)
+        before_public_media = r.fixture.hits[share, ME]
+        r.call("public metadata primes anonymous media", "GET", base + THUMBNAIL, 200)
+        expect(r.fixture.hits[share, ME], before_public_media)
+    finally:
+        r.fixture.public_links.remove(share)
+    revoked = r.call("old session after link locked again", "GET", base + ME, 401, headers=header)
+    expect(revoked.headers.get("set-cookie"), None)
+    before = r.fixture.hits[share, ME]
+    r.call("media checks Immich after the link changed", "GET", base + THUMBNAIL, 200,
+           headers={"X-Immich-Share-Password": PASSWORD})
+    expect(r.fixture.hits[share, ME], before + 1)
+
+    unlocked = r.call("new session", "POST", base + ME + "/password", 200,
+                      {"password": PASSWORD})
+    fresh = SimpleCookie(unlocked.headers["set-cookie"])["immich-share-session"]
+    current = {"Cookie": f"{fresh.key}={fresh.value}"}
+    expect(public.headers.get("set-cookie"), None)
+    r.call("new session after the public transition", "GET", base + ME, 200, headers=current)
+
+    renewed = r.call("renew session", "POST", base + ME + "/password", 200,
+                     {"password": PASSWORD}, headers=current)
+    cookie = SimpleCookie(renewed.headers["set-cookie"])["immich-share-session"]
+    previous = current
+    current = {"Cookie": f"{cookie.key}={cookie.value}"}
+    expect(current != previous, True)
+    r.call("previous session", "GET", base + ME, 401, headers=previous)
+    r.call("current session", "GET", base + ME, 200, headers=current)
+
+    r.call("expired upstream link", "POST", r.base("gone") + ME + "/password", 410,
+           {"password": PASSWORD})
+    r.call("limited sign-in body", "POST", base + ME + "/password", 400,
+           {"password": PASSWORD, "extra": "x" * 8192})
+    r.fixture.link_expiry[share] = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat()
+    try:
+        short = request(r.port, "POST", base + ME + "/password", {"password": PASSWORD})
+        expect(short.status, 200)
+        short_cookie = SimpleCookie(short.headers["set-cookie"])["immich-share-session"]
+        expect(0 < int(short_cookie["max-age"]) <= 30, True)
+        thumb = request(r.port, "GET", base + THUMBNAIL,
+                        headers={"Cookie": f"{short_cookie.key}={short_cookie.value}"})
+        expect(thumb.status, 200)
+        cache_age = int(thumb.headers["cache-control"].removeprefix("private, max-age="))
+        expect(0 < cache_age <= int(short_cookie["max-age"]), True)
+    finally:
+        del r.fixture.link_expiry[share]
+    return current
 
 
 def transfers(r):

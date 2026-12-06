@@ -1,45 +1,36 @@
-use axum::{
-    body::to_bytes,
-    extract::Request,
-    http::{HeaderValue, header},
-    response::Response,
-};
+use axum::{body::to_bytes, extract::Request, http::header, response::Response};
 use serde_json::{Value, json};
 
-use crate::{App, error, immich::ApiError, share::Credentials, valid_uuid};
+use crate::{
+    App, error,
+    immich::{ApiError, CheckedShare},
+    share::Credentials,
+    valid_uuid,
+};
 
-pub(crate) fn stale_cookie(
-    mut response: Response,
-    credentials: &Credentials,
-    dropped: bool,
-) -> Response {
-    if dropped {
-        let clear = format!(
-            "immich-share-password=; Path={}; Max-Age=0; HttpOnly; SameSite=Strict",
-            credentials.cookie_path()
-        );
-        if let Ok(value) = HeaderValue::from_str(&clear) {
-            response.headers_mut().append(header::SET_COOKIE, value);
-        }
-    }
-    response
-}
+use super::sessions::{MAX_AGE, StartError};
+
+const MAX_PASSWORD_BODY: usize = 8 * 1024;
 
 pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
     if req.uri().query() == Some("accessOnly=1") {
-        return match app.upstream.check_access(&c).await {
-            Ok((access, _, dropped)) => stale_cookie(crate::json(200, &access), &c, dropped),
+        return match app.check_share(&c).await {
+            Ok(access) => crate::json(200, &access),
             Err(error) => error.response(),
         };
     }
-    let (mut link, creds, dropped) = match app.upstream.load(&c).await {
+    let access = match app.load_gallery(&c).await {
         Ok(link) => link,
         Err(err) => return err.response(),
     };
-    if link.expired() {
-        return stale_cookie(error(410, "Shared link has expired"), &c, dropped);
+    if access.resource.expired() {
+        return error(410, "Shared link has expired");
     }
-    app.upstream.remember_link(&creds, &link);
+    let CheckedShare {
+        resource: mut link,
+        credentials: creds,
+        ..
+    } = access;
     if link.r#type == "ALBUM"
         && let Some(id) = link
             .album
@@ -51,18 +42,22 @@ pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
         link.album = Some(details);
     }
     let link = link.into_public_view(&app.config.options);
-    stale_cookie(crate::json(200, &link), &c, dropped)
+    crate::json(200, &link)
 }
 
 pub async fn asset(app: App, c: Credentials, _req: Request, id: &str) -> Response {
     if !valid_uuid(id) {
         return error(400, "Invalid asset ID format");
     }
-    let (link, creds, dropped) = match app.upstream.load(&c).await {
+    let CheckedShare {
+        resource: link,
+        credentials: creds,
+        ..
+    } = match app.load_share(&c).await {
         Ok(link) => link,
         Err(err) => return err.response(),
     };
-    let response = if link.expired() {
+    if link.expired() {
         error(410, "Shared link has expired")
     } else {
         match app.upstream.asset_info(&creds, id).await {
@@ -72,8 +67,7 @@ pub async fn asset(app: App, c: Credentials, _req: Request, id: &str) -> Respons
             }
             Err(err) => err.response(),
         }
-    };
-    stale_cookie(response, &c, dropped)
+    }
 }
 
 fn parse_password(bytes: &[u8]) -> Option<String> {
@@ -105,7 +99,7 @@ pub async fn password(app: App, mut c: Credentials, req: Request) -> Response {
                 .headers()
                 .get("x-forwarded-proto")
                 .is_some_and(|p| p.as_bytes().eq_ignore_ascii_case(b"https")));
-    let Ok(bytes) = to_bytes(req.into_body(), usize::MAX).await else {
+    let Ok(bytes) = to_bytes(req.into_body(), MAX_PASSWORD_BODY).await else {
         return error(400, "Invalid request body");
     };
     let Some(password) = parse_password(&bytes) else {
@@ -114,22 +108,34 @@ pub async fn password(app: App, mut c: Credentials, req: Request) -> Response {
     if password.len() > 256 {
         return error(400, "Password too long");
     }
-    c.password = password;
-    match app.upstream.load(&c).await {
-        Ok(_) => {
-            let signed = super::credentials::sign(&app.secret, &c.password);
-            let secure_attr = if secure { "; Secure" } else { "" };
-            let cookie = format!(
-                "immich-share-password={signed}; Path={}; Max-Age=86400; HttpOnly{secure_attr}; SameSite=Strict",
-                c.cookie_path()
-            );
-            let mut response = crate::json(200, &json!({"valid":true}));
-            let Ok(value) = HeaderValue::from_str(&cookie) else {
-                return ApiError::Internal.response();
+    c.set_password(password);
+    match app.load_share(&c).await {
+        Ok(access) => {
+            let Some(lifetime) = access
+                .resource
+                .remaining_access(MAX_AGE)
+                .map(|ttl| ttl.min(MAX_AGE))
+                .filter(|ttl| !ttl.is_zero())
+            else {
+                return error(410, "Shared link has expired");
             };
-            response.headers_mut().insert(header::SET_COOKIE, value);
+            let mut response = crate::json(200, &json!({"valid":true}));
+            if access.credentials.password.is_empty() {
+                return response;
+            }
+            let cookie = match app.start_share_session(&c, &access, lifetime, secure) {
+                Ok(cookie) => cookie,
+                Err(StartError::Rotated) => {
+                    return error(409, "Share session changed, retry sign-in");
+                }
+                Err(StartError::Unavailable) => {
+                    return error(503, "Unable to start a share session");
+                }
+            };
+            response.headers_mut().insert(header::SET_COOKIE, cookie);
             response
         }
+        Err(ApiError::Expired) => error(410, "Shared link has expired"),
         Err(ApiError::Password) => error(401, "Invalid password"),
         Err(err) => err.response(),
     }

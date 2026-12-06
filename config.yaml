@@ -31,8 +31,6 @@ security:
 
   enable_hsts: false
 
-  cookie_secret: ""
-
   hotlink_protection: false
 
   trust_proxy_headers: false

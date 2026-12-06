@@ -187,7 +187,7 @@ export const es: Messages = {
         },
         {
           title: 'Enlaces protegidos por contraseña',
-          body: 'Cookies firmadas con HMAC-SHA256 mantienen sellados los álbumes protegidos entre visitas.',
+          body: 'El proxy comprueba la contraseña y crea una sesión temporal para ese enlace.',
         },
         {
           title: 'Protección CORS y anti-hotlink',

@@ -19,13 +19,6 @@ Then update at least:
 1. `immich.url`
 2. `proxy.public_url`
 3. `security.allowed_origins`
-4. `security.cookie_secret`
-
-Generate a cookie secret:
-
-```bash
-openssl rand -hex 32
-```
 
 ## Important
 

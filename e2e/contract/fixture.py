@@ -42,6 +42,10 @@ class Fixture(ThreadingHTTPServer):
         self.version = version
         self.hits = Counter()
         self.uploads = []
+        self.public_links = set()
+        self.link_expiry = {}
+        self.login_failure = {}
+        self.denied_media = set()
         self.errors = []
         self.lock = threading.Lock()
         self.started_media = threading.Event()
@@ -101,23 +105,29 @@ class Handler(BaseHTTPRequestHandler):
         with f.lock:
             f.hits[value, path] += 1
             count = f.hits[value, path]
+        locked = share == "locked" and value not in f.public_links
         if path == "/api/shared-links/login" and self.command == "POST":
             supplied = json.loads(self.body())["password"]
             if f.version == 2:
                 return self.send(404, {})
-            if share != "locked":
+            if value in f.login_failure:
+                status = f.login_failure[value]
+                return self.send(status, {"message": "Fixture login failure"})
+            if not locked:
                 return self.send(400, {"message": "Shared link is not password protected"})
             if supplied != PASSWORD:
                 return self.send(401, {})
             return self.send(201, {}, headers={"Set-Cookie": "immich_shared_link_token=test-token"})
-        if share == "locked":
-            authorized = (password == PASSWORD if f.version == 2 else
+        if locked:
+            authorized = (password == PASSWORD if f.version == 2 or f.login_failure.get(value) == 400 else
                           self.headers.get("Cookie") == "immich_shared_link_token=test-token")
             if not authorized:
                 return self.send(401, {"message": "Password required"})
         elif password and f.version == 2:
             return self.send(400, {"message": "Shared link is not password protected"})
         if path == "/api/shared-links/me":
+            if share == "gone":
+                return self.send(410, {})
             if share == "missing" or (share == "revoked" and count > 1):
                 return self.send(404, {})
             if share == "error" or (share == "recover" and count == 1):
@@ -127,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
                     "showMetadata": share != "view", "token": "fixture-internal"}
             if share == "expired":
                 link["expiresAt"] = "2020-01-01T00:00:00Z"
+            if value in f.link_expiry:
+                link["expiresAt"] = f.link_expiry[value]
             if share == "single":
                 link.update(type="INDIVIDUAL", assets=[asset(IMAGE)])
                 del link["album"]
@@ -187,6 +199,8 @@ class Handler(BaseHTTPRequestHandler):
             if not rest:
                 return self.send(200, asset(asset_id))
             if rest == ["thumbnail"]:
+                if value in f.denied_media:
+                    return self.send(401, {"message": "Media unavailable"})
                 size = q.get("size", "thumbnail")
                 return self.send(200, THUMB[size], "image/webp" if size == "thumbnail" else "image/jpeg")
             if rest == ["original"]:

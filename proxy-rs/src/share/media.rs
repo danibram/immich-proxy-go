@@ -10,9 +10,8 @@ use axum::{
 
 use crate::{
     App, error,
-    immich::{ApiError, Operation},
+    immich::{ApiError, CheckedShare, Operation},
     share::Credentials,
-    share::read,
     valid_uuid,
 };
 
@@ -24,8 +23,11 @@ fn thumbnail_cache(app: &App, c: &Credentials) -> Option<String> {
         (opts.share_media_cache_ttl > 0)
             .then(|| format!("public, max-age={}", opts.share_media_cache_ttl))
     } else {
-        (opts.protected_media_cache_ttl > 0)
-            .then(|| format!("private, max-age={}", opts.protected_media_cache_ttl))
+        let ttl = opts.protected_media_cache_ttl.max(0) as u64;
+        let ttl = c
+            .session_remaining()
+            .map_or(ttl, |remaining| ttl.min(remaining.as_secs()));
+        (ttl > 0).then(|| format!("private, max-age={ttl}"))
     }
 }
 
@@ -96,11 +98,15 @@ pub async fn thumbnail(app: App, c: Credentials, req: Request, id: &str, ext: &s
     if !matches!(size.as_str(), "" | "thumbnail" | "preview" | "fullsize") {
         return error(400, "Invalid size parameter");
     }
-    let (credentials, dropped, cache) = if size == "fullsize" {
+    let credentials = if size == "fullsize" {
         if app.config.options.max_zoom_quality != "fullsize" {
             return error(403, "Full-size viewing is disabled");
         }
-        let (link, creds, dropped) = match app.upstream.load(&c).await {
+        let CheckedShare {
+            resource: link,
+            credentials: creds,
+            ..
+        } = match app.load_share(&c).await {
             Ok(link) => link,
             Err(err) => return err.response(),
         };
@@ -108,26 +114,24 @@ pub async fn thumbnail(app: App, c: Credentials, req: Request, id: &str, ext: &s
             return error(410, "Shared link has expired");
         }
         if !link.allow_download {
-            return read::stale_cookie(
-                error(403, "Full-size viewing is disabled for this share"),
-                &c,
-                dropped,
-            );
+            return error(403, "Full-size viewing is disabled for this share");
         }
-        (creds, dropped, None)
+        creds
     } else {
-        let (creds, dropped) = match app.upstream.authorize(&c).await {
+        match app.authorize_media(&c).await {
             Ok(access) => access,
             Err(err) => return err.response(),
-        };
-        let cache = thumbnail_cache(&app, &c);
-        (creds, dropped, cache)
+        }
     };
-    let response = match get_thumbnail(&app, &credentials, id, &size).await {
-        Ok(resp) => passthrough(resp, cache),
+    match get_thumbnail(&app, &credentials, id, &size).await {
+        Ok(resp) => {
+            let cache = (size != "fullsize")
+                .then(|| thumbnail_cache(&app, &c))
+                .flatten();
+            passthrough(resp, cache)
+        }
         Err(_) => error(500, "Failed to get thumbnail"),
-    };
-    read::stale_cookie(response, &credentials, dropped)
+    }
 }
 
 fn raw_asset(link: &SharedLink, fullsize: bool) -> (&str, &str) {
@@ -159,7 +163,11 @@ fn raw_asset(link: &SharedLink, fullsize: bool) -> (&str, &str) {
 }
 
 pub async fn raw(app: App, c: Credentials, _req: Request) -> Response {
-    let (link, creds, dropped) = match app.upstream.load(&c).await {
+    let CheckedShare {
+        resource: link,
+        credentials: creds,
+        ..
+    } = match app.load_share(&c).await {
         Ok(link) => link,
         Err(err) => return err.response(),
     };
@@ -167,7 +175,7 @@ pub async fn raw(app: App, c: Credentials, _req: Request) -> Response {
         return error(410, "Shared link has expired");
     }
     let (id, size) = raw_asset(&link, app.config.options.max_zoom_quality == "fullsize");
-    let response = if !valid_uuid(id) {
+    if !valid_uuid(id) {
         error(404, "404 page not found")
     } else {
         match get_thumbnail(&app, &creds, id, size).await {
@@ -181,15 +189,14 @@ pub async fn raw(app: App, c: Credentials, _req: Request) -> Response {
             }
             Err(_) => error(500, "Failed to get image"),
         }
-    };
-    read::stale_cookie(response, &c, dropped)
+    }
 }
 
 pub async fn video(app: App, c: Credentials, req: Request, id: &str) -> Response {
     if !valid_uuid(id) {
         return error(400, "Invalid asset ID format");
     }
-    let (credentials, dropped) = match app.upstream.authorize(&c).await {
+    let credentials = match app.authorize_media(&c).await {
         Ok(access) => access,
         Err(err) => return err.response(),
     };
@@ -197,7 +204,7 @@ pub async fn video(app: App, c: Credentials, req: Request, id: &str) -> Response
     if let Some(range) = req.headers().get(header::RANGE) {
         headers.insert(header::RANGE, range.clone());
     }
-    let response = match app
+    match app
         .upstream
         .request(
             Operation::GetMedia,
@@ -211,8 +218,7 @@ pub async fn video(app: App, c: Credentials, req: Request, id: &str) -> Response
     {
         Ok(resp) => passthrough(resp, None),
         Err(_) => error(500, "Failed to get video"),
-    };
-    read::stale_cookie(response, &c, dropped)
+    }
 }
 
 fn converted_filename(original: &str, content_type: &str) -> String {

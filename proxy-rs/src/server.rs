@@ -1,4 +1,11 @@
-use std::{env, error::Error, panic::AssertUnwindSafe, path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    env,
+    error::Error,
+    panic::AssertUnwindSafe,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::{
     Router,
@@ -75,11 +82,6 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     let cfg = Config::load(config_path.as_deref())?;
-    if cfg.security.cookie_secret.is_empty() {
-        eprintln!(
-            "Using a generated cookie secret. Restarting the server invalidates existing cookies."
-        );
-    }
     if cfg.security.trust_proxy_headers {
         eprintln!(
             "Using forwarded client IPs. The reverse proxy must replace client-supplied forwarding headers."
@@ -88,6 +90,14 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
     let port = cfg.proxy.port;
     let app = AppState::new(cfg, web_dir)?;
     let listener = transport::TcpListener::bind(("0.0.0.0", port))?;
+    let weak = Arc::downgrade(&app);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let Some(app) = weak.upgrade() else { break };
+            app.share_sessions.sweep(Instant::now());
+        }
+    });
     eprintln!(
         "Listening on {}",
         axum::serve::Listener::local_addr(&listener)?
@@ -208,8 +218,11 @@ async fn route(server: &Server, path: &str, req: Request, ip: &str) -> Response 
         {
             return error(400, "Invalid share key format");
         }
-        let c = Credentials::from_headers(key, slug, req.headers(), &app.secret);
+        let (c, legacy_cookie) = app.share_sessions.resolve(key, slug, req.headers());
         let mut res = share(server, c, rest, req, ip).await;
+        if let Some(expired) = legacy_cookie {
+            res.headers_mut().append(header::SET_COOKIE, expired);
+        }
         middleware::share_headers(res.headers_mut());
         return res;
     }

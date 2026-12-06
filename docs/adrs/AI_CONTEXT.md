@@ -12,7 +12,7 @@ It summarizes accepted ADRs and points to the primary implementation files.
 | [003](003-rate-limiting.md) | In-memory per-IP rate limiting | `security.rate_limit`, `security.password_rate_limit`, `security.trust_proxy_headers` | `proxy-rs/src/middleware.rs`, `proxy-rs/src/server.rs` |
 | [004](004-input-validation.md) | Strict param/body shape validation | N/A | `proxy-rs/src/server.rs`, `proxy-rs/src/share/read.rs` |
 | [005](005-cors-configuration.md) | Explicit CORS allowlist/default deny | `security.allowed_origins`, `proxy.public_url` | `proxy-rs/src/server.rs` |
-| [006](006-cookie-signing.md) | HMAC-signed share-password cookie | `security.cookie_secret`, `security.force_secure_cookies`, `security.trust_proxy_headers` | `proxy-rs/src/share/read.rs`, `proxy-rs/src/share/credentials.rs` |
+| [006](006-cookie-signing.md) | In-memory share sessions | `security.force_secure_cookies`, `security.trust_proxy_headers` | `proxy-rs/src/share/read.rs`, `proxy-rs/src/share/sessions.rs` |
 | [007](007-proxy-headers.md) | Upstream header allowlist + no-cache for share content | N/A | `proxy-rs/src/share/read.rs`, `proxy-rs/src/static_files.rs` |
 | [008](008-idor-protection.md) | Trust Immich for share-scoped object authorization | N/A | `proxy-rs/src/share/read.rs`, `proxy-rs/src/immich/mod.rs` |
 | [009](009-bulk-download-zip.md) | Async ZIP jobs with progress | `options.allow_download`, `security.max_concurrent_download_jobs` | `proxy-rs/src/download.rs`, `web/src/api/client.ts` |

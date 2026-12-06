@@ -13,14 +13,13 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use rand::RngCore;
 use std::{path::PathBuf, sync::Arc};
 
 pub type App = Arc<AppState>;
 
 pub struct AppState {
     pub config: config::Config,
-    pub secret: Vec<u8>,
+    pub(crate) share_sessions: share::sessions::Sessions,
     pub web_dir: PathBuf,
     pub upstream: immich::Upstream,
     pub uploads: upload::Store,
@@ -32,18 +31,13 @@ impl AppState {
         config: config::Config,
         web_dir: PathBuf,
     ) -> Result<App, Box<dyn std::error::Error>> {
-        let mut secret = config.security.cookie_secret.as_bytes().to_owned();
-        if secret.is_empty() {
-            secret.resize(32, 0);
-            rand::rngs::OsRng.try_fill_bytes(&mut secret)?;
-        }
         let upstream = immich::Upstream::new(&config.immich.url)?;
         let uploads = upload::Store::new(&config);
         Ok(Arc::new(Self {
             config,
             web_dir,
             upstream,
-            secret,
+            share_sessions: Default::default(),
             uploads,
             downloads: Default::default(),
         }))

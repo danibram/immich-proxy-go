@@ -1,11 +1,108 @@
 mod credentials;
 pub(crate) mod media;
 pub(crate) mod read;
+pub(crate) mod sessions;
 
 pub(crate) use credentials::Credentials;
 
-use crate::{App, config::OptionsConfig, error, immich::model::SharedLink};
-use axum::response::Response;
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
+
+use crate::{
+    App, AppState,
+    config::OptionsConfig,
+    error,
+    immich::{ApiError, CheckedShare, MediaAccess, RejectedShare, Revocation, model::SharedLink},
+};
+use axum::{http::HeaderValue, response::Response};
+use sessions::StartError;
+
+impl AppState {
+    pub(crate) async fn load_share(
+        &self,
+        credentials: &Credentials,
+    ) -> Result<CheckedShare<SharedLink>, ApiError> {
+        self.reconcile_access(credentials, self.upstream.load(credentials))
+            .await
+    }
+
+    pub(super) async fn check_share(
+        &self,
+        credentials: &Credentials,
+    ) -> Result<MediaAccess, ApiError> {
+        self.reconcile_access(credentials, self.upstream.check_access(credentials))
+            .await
+            .map(|access| access.resource)
+    }
+
+    pub(super) async fn load_gallery(
+        &self,
+        credentials: &Credentials,
+    ) -> Result<CheckedShare<SharedLink>, ApiError> {
+        self.reconcile_access(credentials, async {
+            let access = self.upstream.load(credentials).await?;
+            self.upstream.remember_link(&access);
+            Ok(access)
+        })
+        .await
+    }
+
+    fn start_share_session(
+        &self,
+        credentials: &Credentials,
+        access: &CheckedShare<SharedLink>,
+        lifetime: Duration,
+        secure: bool,
+    ) -> Result<HeaderValue, StartError> {
+        self.upstream
+            .with_current_check(access, |authorized_at| {
+                self.share_sessions
+                    .start(credentials, lifetime, secure, authorized_at)
+            })
+            .ok_or(StartError::Rotated)?
+    }
+
+    pub(super) async fn authorize_media(
+        &self,
+        credentials: &Credentials,
+    ) -> Result<Credentials, ApiError> {
+        self.reconcile_access(credentials, self.upstream.authorize(credentials))
+            .await
+            .map(|access| access.credentials)
+    }
+
+    async fn reconcile_access<T>(
+        &self,
+        credentials: &Credentials,
+        check: impl Future<Output = Result<CheckedShare<T>, RejectedShare>>,
+    ) -> Result<CheckedShare<T>, ApiError> {
+        let checked_at = credentials.checked_at();
+        let outcome = check.await;
+        if let Some(revocation) = Revocation::for_outcome(&outcome) {
+            self.revoke_access(credentials, revocation, checked_at);
+        } else if let Ok(access) = &outcome {
+            self.upstream.with_current_check(access, |authorized_at| {
+                self.share_sessions.confirm(credentials, authorized_at);
+            });
+        }
+        outcome.map_err(|denial| denial.error)
+    }
+
+    fn revoke_access(
+        &self,
+        credentials: &Credentials,
+        revocation: Revocation,
+        checked_at: Instant,
+    ) {
+        self.upstream
+            .invalidate_media(credentials, revocation, checked_at, || {
+                self.share_sessions
+                    .invalidate(credentials, revocation, checked_at);
+            });
+    }
+}
 
 pub(crate) enum Transfer {
     Download,
@@ -37,14 +134,13 @@ impl Transfer {
         app: &App,
         credentials: &Credentials,
     ) -> Result<(SharedLink, Credentials), Response> {
-        let (link, credentials, _) = app
-            .upstream
-            .load(credentials)
+        let access = app
+            .load_share(credentials)
             .await
             .map_err(|e| e.response())?;
-        self.check(&link, &app.config.options)
+        self.check(&access.resource, &app.config.options)
             .map_err(TransferDenial::response)?;
-        Ok((link, credentials))
+        Ok((access.resource, access.credentials))
     }
 
     fn check(&self, link: &SharedLink, options: &OptionsConfig) -> Result<(), TransferDenial> {
