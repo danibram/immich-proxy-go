@@ -14,7 +14,62 @@ env:
   IMAGE_NAME: ${{ github.repository }}
 
 jobs:
+  image:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the native Rust image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+
+      - name: Check the published binary and web assets
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
+        run: |
+          id=$(docker run -d --network none -e IMMICH_URL=http://127.0.0.1:2283 "$IMAGE")
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          for attempt in {1..15}; do
+            if docker exec "$id" wget -qO- http://127.0.0.1:3000/healthcheck | grep -q '"status":"ok"'; then break; fi
+            sleep 1
+          done
+          docker exec "$id" wget -qO- http://127.0.0.1:3000/healthcheck | grep -q '"status":"ok"'
+          docker exec "$id" sh -ec 'set -- /app/web/dist/assets/*.js; wget -qO /tmp/asset "http://127.0.0.1:3000/assets/${1##*/}"; cmp /tmp/asset "$1"'
+
+      - name: Record the published digest
+        run: echo "${{ steps.build.outputs.digest }}" > "$RUNNER_TEMP/${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}
+
   release:
+    needs: image
     name: Publish release
     runs-on: ubuntu-latest
     steps:
@@ -30,13 +85,12 @@ jobs:
           echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           echo "version=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Install git-cliff
-        uses: orhun/git-cliff-action@v4
-        with:
-          config: .git-cliff.toml
-          args: --latest --strip header --output RELEASE_NOTES.md
+      - name: Read release notes from the changelog
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          awk -v heading="## [$VERSION]" 'index($0, heading) == 1 { release=1; next } release && /^## / { exit } release { print }' CHANGELOG.md > RELEASE_NOTES.md
+          test -s RELEASE_NOTES.md
 
       - name: Append Docker image references
         run: |
@@ -59,19 +113,8 @@ jobs:
             echo "| \`latest\` | \`${IMAGE}:latest\` |"
           } >> RELEASE_NOTES.md
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: ${{ steps.version.outputs.tag }}
-          body_path: RELEASE_NOTES.md
-          generate_release_notes: false
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Log in to GHCR
         uses: docker/login-action@v4
@@ -82,7 +125,7 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -91,11 +134,25 @@ jobs:
             type=semver,pattern={{major}}
             type=raw,value=latest
 
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v7
+      - uses: actions/download-artifact@v4
         with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+
+      - name: Publish the multi-platform image
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+        run: |
+          args=()
+          while IFS= read -r tag; do args+=(--tag "$tag"); done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" "$IMAGE@$(cat digests/amd64)" "$IMAGE@$(cat digests/arm64)"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false

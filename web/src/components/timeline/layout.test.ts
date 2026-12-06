@@ -70,15 +70,14 @@ describe('computeTimelineLayout', () => {
   });
 
   it('keeps a non-overflowing group in a single target-height row', () => {
-    // 3 squares at h=100 → 100 + 4 + 100 + 4 + 100 = 308 < 320
     const groups = [makeGroup('2024-01-01', [makeAsset(1), makeAsset(1), makeAsset(1)])];
     const layout = computeTimelineLayout(groups, 320, METRICS);
 
-    expect(layout.rows).toHaveLength(2); // header + 1 asset row
+    expect(layout.rows).toHaveLength(2);
     const row = layout.rows[1];
     expect(row.kind).toBe('assets');
     expect(row.items).toHaveLength(3);
-    expect(row.height).toBe(100); // trailing row keeps the target height
+    expect(row.height).toBe(100);
     expect(layout.totalHeight).toBe(10 + 50 + 100);
   });
 
@@ -89,7 +88,6 @@ describe('computeTimelineLayout', () => {
     const assetRows = layout.rows.filter((r) => r.kind === 'assets');
     expect(assetRows.map((r) => r.items.length)).toEqual([3, 3, 2]);
 
-    // Justified rows span the width exactly.
     for (const row of assetRows.slice(0, 2)) {
       const spanned =
         row.items.reduce((sum, item) => sum + item.width, 0) + METRICS.gap * (row.items.length - 1);
@@ -97,7 +95,6 @@ describe('computeTimelineLayout', () => {
       expect(row.height).toBeCloseTo((320 - 2 * METRICS.gap) / 3, 6);
     }
 
-    // Trailing row is never stretched above the target height.
     expect(assetRows[2].height).toBe(100);
   });
 
@@ -141,7 +138,6 @@ describe('computeTimelineLayout', () => {
     expect(g2.top).toBe(g1.top + g1.height + METRICS.groupSpacing);
     expect(layout.totalHeight).toBe(g2.top + g2.height);
 
-    // Header rows carry their group for anchor/scrubber consumers.
     expect(layout.rows[2].top).toBe(g2.top);
     expect(layout.rows[2].group.date).toBe('2024-01-01');
   });
@@ -199,7 +195,6 @@ describe('computeRowRange', () => {
   });
 
   it('treats row boundaries as half-open (a row ending at `top` is excluded)', () => {
-    // Span from row 2's bottom edge into row 3: must exclude row 2.
     const rowBottom = layout.rows[2].top + layout.rows[2].height;
     const range = computeRowRange(layout, rowBottom, layout.rows[3].top + 1);
     expect(range.start).toBe(3);
@@ -250,7 +245,6 @@ describe('scroll anchoring across relayout', () => {
     const restored = restoreAnchor(wide, anchor!);
     expect(restored).not.toBeNull();
 
-    // The anchored asset's row sits exactly `offset` above the new scrollTop.
     const anchoredRow = wide.rows.find(
       (row) => row.kind === 'assets' && row.items.some((i) => i.asset.id === anchor!.assetId)
     )!;

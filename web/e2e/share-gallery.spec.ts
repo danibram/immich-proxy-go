@@ -27,15 +27,11 @@ test.describe('Share gallery (integration)', () => {
     await expect(page.getByTestId('album-title')).toHaveText(link.albumName);
     await expect(page.getByTestId('album-meta')).toContainText(`${link.assetCount} items`);
 
-    // The gallery virtualizes rows: only the window around the viewport is
-    // in the DOM, never more than the album itself.
     const rendered = await page.getByTestId('gallery-item').count();
     expect(rendered).toBeGreaterThan(0);
     expect(rendered).toBeLessThanOrEqual(link.assetCount);
     expect(await page.locator('.grp').count()).toBeGreaterThan(1);
 
-    // Every asset stays reachable: scrolling to the end renders and loads
-    // tiles at the bottom of the album.
     await scrollGalleryToEnd(page);
     await expect
       .poll(async () => countVisibleLoadedThumbs(page), { timeout: 10_000 })
@@ -60,14 +56,11 @@ test.describe('Share gallery (integration)', () => {
       await openShareByKey(page, shareKey);
       test.skip(link.assetCount < 10, 'Need many assets for lazy-load test');
 
-      // Only the virtual window loads on open, not the whole album.
       await expect.poll(async () => countLoadedThumbs(page)).toBeGreaterThan(0);
       const initialRequests = new Set(thumbs.urls).size;
       expect(initialRequests).toBeGreaterThan(0);
       expect(initialRequests).toBeLessThan(link.assetCount);
 
-      // Scrolling to the end pulls in assets that were never requested
-      // before, and the viewport ends up fully loaded.
       await scrollGalleryToEnd(page);
       await expect
         .poll(async () => new Set(thumbs.urls).size, { timeout: 10_000 })
@@ -84,10 +77,6 @@ test.describe('Share gallery (integration)', () => {
     const shareKey = requireEnv('DEFAULT_SHARE_KEY');
     const link = await fetchSharedLink(request, shareKey);
 
-    // Mount = load: there is no client-side request queue anymore, the
-    // virtual window itself is the bound. A full-album teleport must not
-    // re-request tiles (each URL at most once) and must keep the DOM to
-    // the window, not the album.
     const thumbs = trackThumbnailRequests(page);
 
     try {
@@ -102,9 +91,7 @@ test.describe('Share gallery (integration)', () => {
       const repeated = [...counts.entries()].filter(([, n]) => n > 1);
       expect(repeated).toEqual([]);
 
-      // Total work is bounded by the album (each asset at most once)...
       expect(counts.size).toBeLessThanOrEqual(link.assetCount);
-      // ...and the DOM stays a window, it never accumulates every tile.
       const mounted = await page.getByTestId('gallery-item').count();
       expect(mounted).toBeLessThan(link.assetCount);
     } finally {
@@ -159,10 +146,6 @@ test.describe('Share gallery (integration)', () => {
     const src = await page.getByTestId('viewer-video').getAttribute('src');
     expect(src).toBeTruthy();
 
-    // Seeking depends on the proxy forwarding Range upstream and passing the
-    // 206 + Content-Range back. page.request shares the browser context's
-    // cookies, and (unlike a document navigation) is not blocked by the
-    // hotlink guard.
     const videoUrl = new URL(src!, page.url()).toString();
     const response = await page.request.get(videoUrl, {
       headers: { Range: 'bytes=0-1023' },

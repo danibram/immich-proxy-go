@@ -1,8 +1,3 @@
-// English is the source-of-truth dictionary: its shape defines the Messages
-// type every other locale must satisfy. Values are plain strings, or
-// functions when a string depends on a count or other runtime value (this
-// keeps pluralization and grammar under each language's own control).
-
 export const en = {
   common: {
     today: 'Today',
@@ -11,6 +6,7 @@ export const en = {
   share: {
     documentTitleFallback: 'Shared Album',
     loading: 'Loading album…',
+    accessEnded: 'This album is no longer available to you.',
     unableToLoad: 'Unable to load',
     tryAgain: 'Try again',
     loadFailed: 'Failed to load shared link',
@@ -70,17 +66,23 @@ export const en = {
     title: 'Upload items',
     close: 'Close',
     dropHere: 'Drop files here',
+    dropToUpload: 'Drop to upload to this album',
     dragAndDrop: 'Drag and drop',
     photosAndVideos: 'Photos and videos',
     browse: 'Browse files',
+    addMore: 'Add more',
+    waitingForPicker: 'Waiting for files from the picker…',
+    waitingForPickerDetail: 'Your device may take a moment to prepare a large selection.',
     remove: 'Remove',
     failed: 'Upload failed',
     retrying: (attempt: number, total: number) => `Retrying (${attempt}/${total})…`,
     retryFailed: (n: number) => `Retry failed (${n})`,
     clearCompleted: (n: number) => `Clear completed (${n})`,
     preparing: 'Preparing…',
+    preparingFiles: 'Preparing files…',
     checking: 'Checking…',
     waiting: 'Waiting…',
+    processing: 'Processing…',
     duplicate: 'Already in album',
     tooLarge: 'Too large',
     offlinePaused: 'Offline — uploads paused, they will resume automatically',
@@ -94,7 +96,11 @@ export const en = {
   },
   downloadProgress: {
     ready: 'Download ready',
-    compressing: 'Compressing files',
+    preparingFiles: 'Preparing files',
+    packaging: 'Assembling ZIP',
+    transferring: 'Downloading ZIP',
+    failed: 'Could not download ZIP',
+    receivedMB: (mb: string) => `${mb} MB received`,
     itemsZip: (n: number) => `${n} ${n === 1 ? 'item' : 'items'} · ZIP`,
     preparing: (done: number, total: number) => `Preparing ${done} / ${total}`,
     starting: 'Starting download…',
@@ -109,11 +115,33 @@ export const en = {
       eyebrow: 'Open source · MIT licensed',
       titleLead: 'Share your photos.',
       titleDim: 'Keep your server private.',
-      sub: 'A secure, high-performance proxy that puts a modern web gallery in front of your shared Immich albums — and exposes nothing else. Your Immich instance stays safely out of reach.',
+      sub: 'A lightweight proxy for sharing Immich albums on the web while keeping your Immich server private.',
       viewGithub: 'View on GitHub',
-      quickStart: 'Quick start',
-      mockPreview: 'Preview of the public album gallery',
-      mockDate: 'Today · Lisbon',
+      tryDemo: 'Try the demo',
+    },
+    demo: {
+      title: 'Try a shared album',
+      albumName: 'Weekend in Lisbon',
+      modeLabel: 'Demo mode',
+      modes: {
+        browse: 'View only',
+        download: 'View and download',
+        upload: 'Guest uploads',
+        locked: 'Password protected',
+        empty: 'Empty album',
+      },
+      hints: {
+        browse: 'Open a photo to browse the album.',
+        download: 'Open a photo to download it or select several to save them as a ZIP.',
+        upload: 'Choose Add photos to try a sample or use your own files.',
+        empty: 'Add the first photo to this album.',
+      },
+      uploadNotice: 'Simulated upload.',
+      uploadPrivacy: 'Files stay in this browser and never reach Immich.',
+      passwordHint: 'To unlock the album, enter',
+      addSample: 'Use a sample photo',
+      loadingSample: 'Loading sample photo…',
+      sampleFailed: 'The sample photo could not be loaded. Try again.',
     },
     features: {
       eyebrow: 'Features',
@@ -148,7 +176,7 @@ export const en = {
     },
     security: {
       eyebrow: 'Secure by default · Quick start',
-      title: 'Point it at Immich, set your URL, go.',
+      title: 'Connect the proxy to Immich.',
       lead: 'The proxy sits between the public internet and your server, so Immich is never exposed directly.',
       items: [
         {
@@ -163,6 +191,10 @@ export const en = {
           title: 'CORS & hotlink protection',
           body: 'Explicit origin allowlist plus optional blocking of direct API access outside the web app.',
         },
+        {
+          title: 'Immich permissions',
+          body: 'Each share link keeps the permissions you set in Immich. You can apply limits across all shares with environment variables.',
+        },
       ],
       profilesLead: 'Start from a profile with sensible defaults:',
     },
@@ -173,6 +205,4 @@ export const en = {
   },
 };
 
-// The English dictionary's shape (with widened string/function types) is the
-// contract every other locale must satisfy.
 export type Messages = typeof en;

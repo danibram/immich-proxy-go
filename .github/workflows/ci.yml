@@ -7,23 +7,27 @@ on:
 
 jobs:
   test-backend:
-    name: Backend (Go)
+    name: Backend (Rust)
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.0
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: proxy
     steps:
-      - name: Checkout
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: cargo fmt --manifest-path proxy-rs/Cargo.toml --check
+      - run: cargo clippy --manifest-path proxy-rs/Cargo.toml --locked --all-targets -- -D warnings
+      - run: cargo test --manifest-path proxy-rs/Cargo.toml --locked
+      - run: cargo build --manifest-path proxy-rs/Cargo.toml --locked
+      - name: Check out the Rust HTTP reference from v1.20.0
         uses: actions/checkout@v7
-
-      - name: Setup Go
-        uses: actions/setup-go@v6
         with:
-          go-version-file: proxy/go.mod
-          cache-dependency-path: proxy/go.sum
-
-      - name: Test
-        run: go test ./... -v
+          ref: 949906d8588294dca8ff91a2a3b9150ea3bbfef9
+          path: reference
+          sparse-checkout: proxy-rs
+      - name: Check the HTTP contract against Immich v2 and v3 fixtures
+        run: |
+          cargo build --locked --manifest-path reference/proxy-rs/Cargo.toml --target-dir "$RUNNER_TEMP/reference-target"
+          python3 e2e/contract/run.py --server proxy-rs/target/debug/immich-public-proxy --reference "$RUNNER_TEMP/reference-target/debug/immich-public-proxy"
 
   test-frontend:
     name: Frontend (Node)
@@ -36,7 +40,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "npm"
@@ -44,6 +48,9 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Check TypeScript
+        run: npm run typecheck
 
       - name: Build
         run: npm run build

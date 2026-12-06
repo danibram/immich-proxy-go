@@ -45,7 +45,6 @@ describe('createRetryingImage', () => {
       () => ['thumbnail'],
       (loader) => {
         loader.onError();
-        // During the backoff the src is unchanged — no request churn.
         expect(loader.src()).toBe('/thumb?size=thumbnail');
         expect(loader.failed()).toBe(false);
 
@@ -78,7 +77,6 @@ describe('createRetryingImage', () => {
         vi.advanceTimersByTime(IMAGE_RETRY_DELAY_MS);
         expect(loader.src()).toBe('/thumb?size=preview&retry=1');
 
-        // Second failure of the same size: downgrade immediately.
         loader.onError();
         expect(loader.src()).toBe('/thumb?size=thumbnail');
 
@@ -100,8 +98,6 @@ describe('createRetryingImage', () => {
         loader.onError();
         loader.onError();
         vi.advanceTimersByTime(IMAGE_RETRY_DELAY_MS);
-        // Still on the retry of the FIRST size — the extra events did not
-        // fast-forward the ladder.
         expect(loader.src()).toBe('/thumb?size=preview&retry=1');
       }
     );
@@ -130,7 +126,6 @@ describe('createRetryingImage', () => {
       loader.onLoad();
       expect(loader.loaded()).toBe(true);
 
-      // Carousel navigates: same component instance, new asset. Fresh state.
       setAssetId('asset-b');
       expect(loader.loaded()).toBe(false);
       expect(loader.failed()).toBe(false);
@@ -145,7 +140,6 @@ describe('createRetryingImage', () => {
       const [sizes, setSizes] = createSignal<readonly Size[]>(['preview', 'thumbnail']);
       const loader = createRetryingImage({ sizes, urlFor });
 
-      // Exhaust the ladder completely.
       loader.onError();
       vi.advanceTimersByTime(IMAGE_RETRY_DELAY_MS);
       loader.onError();
@@ -154,7 +148,6 @@ describe('createRetryingImage', () => {
       loader.onError();
       expect(loader.failed()).toBe(true);
 
-      // Zooming switches the ladder: fresh machine, first size, clean URL.
       setSizes(['fullsize', 'preview', 'thumbnail']);
       expect(loader.failed()).toBe(false);
       expect(loader.loaded()).toBe(false);
@@ -177,7 +170,6 @@ describe('createRetryingImage', () => {
         return d;
       });
 
-      // Browser-cached image finished before anything else ran.
       const el = {
         complete: true,
         naturalWidth: 800,
@@ -187,11 +179,9 @@ describe('createRetryingImage', () => {
       loader.onLoad();
       expect(loader.loaded()).toBe(true);
 
-      // A key reset (slide reuse) clears loaded; the element already holds
-      // the NEW src fully decoded, so no load event will ever come.
       setKey('asset-2');
       expect(loader.loaded()).toBe(false);
-      await Promise.resolve(); // flush the microtask check
+      await Promise.resolve();
       expect(loader.loaded()).toBe(true);
     });
 
@@ -214,7 +204,7 @@ describe('createRetryingImage', () => {
       loader.attach(el);
       loader.onLoad();
 
-      setKey('asset-2'); // element still shows thumb-a; new src is thumb-b
+      setKey('asset-2');
       await Promise.resolve();
       expect(loader.loaded()).toBe(false);
     });

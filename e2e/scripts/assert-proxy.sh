@@ -2,7 +2,6 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib.sh
 source "${SCRIPT_DIR}/lib.sh"
 
 BASE_URL="${BASE_URL:-}"
@@ -22,8 +21,7 @@ if [[ ! -f "${SEED_FILE}" ]]; then
   exit 1
 fi
 
-# shellcheck disable=SC1090
-source "${SEED_FILE}"
+load_seed_file "${SEED_FILE}"
 
 log() {
   printf '[assert][%s] %s\n' "${PROXY_NAME}" "$*"
@@ -65,11 +63,6 @@ assert_non_empty_file() {
 }
 
 create_upload_png() {
-  # Valid 1x1 gray+alpha PNG. The previous fixture had a corrupt IDAT chunk
-  # (bad CRC, truncated zlib stream): Immich accepted the upload, but
-  # AssetGenerateThumbnails failed with "vipspng: libpng read error", so the
-  # newest album asset never got a preview and the security matrix's
-  # public-thumbnail assertions 404'd deterministically.
   cat > /tmp/upload.base64 <<'EOF'
 iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNo+A8AAgIBgG5WixMAAAAASUVORK5CYII=
 EOF
@@ -129,8 +122,6 @@ assert_download_for_share() {
   fi
 }
 
-# EXIF lives on the per-asset details endpoint: Immich v3 album listings no
-# longer include it, so the proxy serves it (sanitized) via /assets/{id}.
 assert_metadata_for_share() {
   local share_key="$1"
   local expected_visible="$2"
@@ -174,7 +165,7 @@ assert_metadata_for_share() {
 
 assert_upload_for_share() {
   local share_key="$1"
-  local expected_mode="$2" # allow|deny
+  local expected_mode="$2"
   local label="$3"
   local out_file="$4"
   local filename_suffix="$5"
@@ -206,7 +197,6 @@ assert_upload_for_share() {
   assert_status "403" "${status}" "${label}"
 }
 
-# shellcheck source=assert-share-security.sh
 source "${SCRIPT_DIR}/assert-share-security.sh"
 
 main() {
@@ -265,8 +255,6 @@ main() {
   jq -e '.showMetadata == false' /tmp/shared-link-metadata-off.json >/dev/null || die "metadata-off showMetadata flag mismatch"
   log "shared link defaults + overrides API OK"
 
-  # The /api/albums/{id} endpoint was removed (album data is embedded in
-  # shared-links/me). Pin the sunset: even the share's own album ID must 404.
   status="$(curl -sS -o /tmp/album-default.json -w '%{http_code}' "${BASE_URL}/share/${DEFAULT_SHARE_KEY}/api/albums/${DEFAULT_ALBUM_ID}")"
   assert_status "404" "${status}" "removed album endpoint"
   log "album endpoint removal OK"

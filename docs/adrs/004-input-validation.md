@@ -27,14 +27,7 @@ Share keys must match:
 Only allowed values: `""` (empty), `"thumbnail"`, `"preview"`
 
 ### Upload Content-Type Validation
-Only allow image and video MIME types:
-```go
-allowedUploadPrefixes = []string{
-    "image/",
-    "video/",
-    "multipart/form-data",
-}
-```
+The direct upload handler accepts image, video and multipart form bodies. [Upload validation](../../proxy-rs/src/upload.rs)
 
 ## Consequences
 ### Positive

@@ -1,7 +1,6 @@
 import '@testing-library/jest-dom/vitest';
 import { vi } from 'vitest';
 
-// Mock matchMedia for responsive design tests
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
   value: vi.fn().mockImplementation((query) => ({
@@ -16,7 +15,6 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 });
 
-// Mock IntersectionObserver
 class MockIntersectionObserver {
   observe = vi.fn();
   disconnect = vi.fn();
@@ -28,11 +26,9 @@ Object.defineProperty(window, 'IntersectionObserver', {
   value: MockIntersectionObserver,
 });
 
-// Mock scrollTo
 window.scrollTo = vi.fn();
 
-// Mock fetch
-global.fetch = vi.fn();
+globalThis.fetch = vi.fn();
 
 if (!URL.createObjectURL) {
   Object.defineProperty(URL, 'createObjectURL', {

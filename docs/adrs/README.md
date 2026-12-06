@@ -16,7 +16,7 @@ An ADR is a document that captures an important architectural decision made alon
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| [001](001-go-rewrite.md) | Custom Proxy Implementation | Accepted |
+| [001](001-go-rewrite.md) | Custom Proxy Implementation | Backend superseded by ADR-013 |
 | [002](002-security-headers.md) | Security Headers and Request Validation | Accepted |
 | [003](003-rate-limiting.md) | Rate Limiting Implementation | Accepted |
 | [004](004-input-validation.md) | Input Validation Strategy | Accepted |
@@ -28,6 +28,7 @@ An ADR is a document that captures an important architectural decision made alon
 | [010](010-expiration-validation.md) | Share Link Expiration Validation | Accepted |
 | [011](011-trash-filtering.md) | Trashed Asset Filtering | Accepted |
 | [012](012-slug-url-support.md) | Slug URL Support | Accepted |
+| [013](013-rust-backend.md) | Rust backend and SolidJS web gallery | Accepted |
 
 ## Creating a New ADR
 

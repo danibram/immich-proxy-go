@@ -116,8 +116,6 @@ describe('runViewerTransition', () => {
 
     expect(pending[0].skipTransition).toHaveBeenCalledOnce();
 
-    // Native callbacks are asynchronous and may run out of order. The latest
-    // intent must win even when the skipped callback arrives last.
     pending[1].callback();
     pending[0].callback();
     expect(latestUpdate).toHaveBeenCalledOnce();

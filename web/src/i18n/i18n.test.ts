@@ -3,8 +3,6 @@ import { en } from './en';
 import { es } from './es';
 import { LOCALE_NAMES, locale, setLocale, SUPPORTED_LOCALES, t } from './index';
 
-// Collect the shape of a dictionary as a set of dotted paths, tagging each
-// leaf as a string or a function so we catch a value that changed kind.
 function shape(value: unknown, prefix = ''): string[] {
   if (typeof value === 'function') return [`${prefix}:fn`];
   if (Array.isArray(value)) return value.flatMap((v, i) => shape(v, `${prefix}[${i}]`));
@@ -25,8 +23,6 @@ describe('i18n', () => {
   });
 
   it('the Spanish dictionary has exactly the same shape as English', () => {
-    // TS enforces this at compile time; this guards translated arrays (features/
-    // security items) whose length or leaf kinds could silently drift.
     expect(shape(es).sort()).toEqual(shape(en).sort());
   });
 

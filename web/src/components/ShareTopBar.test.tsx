@@ -1,3 +1,4 @@
+import { fixtureAlbum, fixtureAsset, fixtureLink } from '~/test/shareFixtures';
 import { fireEvent, render, screen } from '@solidjs/testing-library';
 import { createRoot } from 'solid-js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,26 +21,26 @@ const defaultProps = () => ({
 
 describe('ShareTopBar', () => {
   beforeEach(() => {
-    setSelectedAssets(new Set());
+    setSelectedAssets(new Set<string>());
     setIsSelectionMode(false);
-    setSharedLink({
+    setSharedLink(fixtureLink({
       id: 'link-1',
       key: 'test-key',
       type: 'ALBUM',
       allowDownload: true,
       allowUpload: true,
       showMetadata: true,
-      album: {
+      album: fixtureAlbum({
         id: 'album-1',
         albumName: 'My Vacation Photos',
         assets: [
-          { id: 'a1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00Z' },
-          { id: 'a2', type: 'IMAGE', originalFileName: 'photo2.jpg', fileCreatedAt: '2024-02-20T14:00:00Z' },
+          fixtureAsset({ id: 'a1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00Z' }),
+          fixtureAsset({ id: 'a2', type: 'IMAGE', originalFileName: 'photo2.jpg', fileCreatedAt: '2024-02-20T14:00:00Z' }),
         ],
         assetCount: 2,
-      },
+      }),
       assets: [],
-    });
+    }));
   });
 
   it('displays album name in browse mode', () => {
@@ -115,21 +116,21 @@ describe('ShareTopBar', () => {
 
   it('hides browse download when allowDownload is false', () => {
     createRoot((dispose) => {
-      setSharedLink({
+      setSharedLink(fixtureLink({
         id: 'link-1',
         key: 'test-key',
         type: 'ALBUM',
         allowDownload: false,
         allowUpload: false,
         showMetadata: true,
-        album: {
+        album: fixtureAlbum({
           id: 'album-1',
           albumName: 'View Only Album',
-          assets: [{ id: 'a1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00Z' }],
+          assets: [fixtureAsset({ id: 'a1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00Z' })],
           assetCount: 1,
-        },
+        }),
         assets: [],
-      });
+      }));
       render(() => <ShareTopBar {...defaultProps()} />);
       expect(screen.queryByRole('button', { name: /download/i })).toBeNull();
       expect(screen.queryByRole('button', { name: /more actions/i })).toBeNull();

@@ -1,17 +1,8 @@
 import type { Asset } from '~/api/types';
 import type { DateGroup } from '~/utils/dateUtils';
 
-/**
- * Pure timeline geometry: date groups + asset ratios + container width in,
- * absolute row positions and a total height out. Everything the gallery
- * renders is derived from this layout and the current scrollTop — there is
- * no per-tile accumulated state anywhere, so any transient glitch heals on
- * the next derivation pass.
- */
-
 export interface LayoutItem {
   asset: Asset;
-  /** px from the left edge of the layout box */
   left: number;
   width: number;
   height: number;
@@ -19,11 +10,9 @@ export interface LayoutItem {
 
 export interface LayoutRow {
   kind: 'header' | 'assets';
-  /** px from the top of the layout box */
   top: number;
   height: number;
   group: DateGroup;
-  /** empty for header rows */
   items: LayoutItem[];
 }
 
@@ -43,12 +32,9 @@ export interface TimelineLayout {
 }
 
 export interface LayoutMetrics {
-  /** target justified row height; actual rows shrink to justify */
   rowHeight: number;
-  /** horizontal and vertical gap between tiles */
   gap: number;
   headerHeight: number;
-  /** vertical space above each group */
   groupSpacing: number;
 }
 
@@ -96,14 +82,6 @@ interface PendingItem {
   ratio: number;
 }
 
-/**
- * Greedy justified layout (the classic Flickr/Google-Photos row builder):
- * fill a row at the target height until it overflows the container width,
- * then shrink the whole row so it fits exactly. The final row of each group
- * keeps the target height (never stretched), so short trailing rows don't
- * blow up — unless a single tile is wider than the container, in which case
- * it shrinks to fit.
- */
 function buildGroupRows(
   group: DateGroup,
   width: number,
@@ -124,12 +102,10 @@ function buildGroupRows(
     if (pending.length === 0) return;
 
     const gaps = gap * (pending.length - 1);
-    // Height that makes the row span the container exactly.
     const justifiedHeight = pendingRatio > 0 ? (width - gaps) / pendingRatio : rowHeight;
     const height = justify
       ? justifiedHeight
-      : // Trailing row: keep the target height, but never let it overflow
-        // the container (a single panorama tile can be wider than the row).
+      :
         Math.min(rowHeight, justifiedHeight);
     const safeHeight = Math.max(1, height);
 
@@ -150,9 +126,6 @@ function buildGroupRows(
   for (const asset of group.assets) {
     const ratio = getAspectRatio(asset);
     if (pending.length > 0 && rowWidthAt(rowHeight, ratio, 1) > width) {
-      // Adding this tile at the target height overflows: decide whether it
-      // belongs to this row (shrink to justify) or starts the next one —
-      // include it when the row is still mostly empty, otherwise break.
       if (rowWidthAt(rowHeight) < width * 0.66) {
         pending.push({ asset, ratio });
         pendingRatio += ratio;
@@ -170,8 +143,6 @@ function buildGroupRows(
   }
   flush(false);
 
-  // y currently includes a trailing gap after the last row; the group ends
-  // at the bottom edge of its last row.
   const bottom = rows.length > 0 ? y - gap : y;
   return { rows, bottom };
 }
@@ -214,23 +185,16 @@ export function computeTimelineLayout(
 }
 
 export interface RowRange {
-  /** inclusive; start > end means "empty" */
   start: number;
   end: number;
 }
 
 export const EMPTY_RANGE: RowRange = { start: 0, end: -1 };
 
-/**
- * Rows intersecting [top, bottom] (layout-box coordinates), by binary search
- * over the sorted row offsets. Rows never overlap and are sorted by `top`,
- * so the range is contiguous.
- */
 export function computeRowRange(layout: TimelineLayout, top: number, bottom: number): RowRange {
   const rows = layout.rows;
   if (rows.length === 0 || bottom < top) return EMPTY_RANGE;
 
-  // First row whose bottom edge is below `top`.
   let lo = 0;
   let hi = rows.length - 1;
   let start = rows.length;
@@ -245,7 +209,6 @@ export function computeRowRange(layout: TimelineLayout, top: number, bottom: num
   }
   if (start >= rows.length) return EMPTY_RANGE;
 
-  // Last row whose top edge is above `bottom`.
   lo = start;
   hi = rows.length - 1;
   let end = start - 1;
@@ -267,10 +230,6 @@ export function rangesEqual(a: RowRange, b: RowRange): boolean {
   return a.start === b.start && a.end === b.end;
 }
 
-/**
- * The group whose vertical span contains `y`; clamps to the first/last
- * group outside the layout. Returns undefined only for an empty layout.
- */
 export function findGroupAt(layout: TimelineLayout, y: number): GroupLayout | undefined {
   const groups = layout.groups;
   if (groups.length === 0) return undefined;
@@ -293,14 +252,9 @@ export function findGroupAt(layout: TimelineLayout, y: number): GroupLayout | un
 
 export interface ScrollAnchor {
   assetId: string;
-  /** px between the anchor row's top and the viewport top when captured */
   offset: number;
 }
 
-/**
- * The first asset visible at `top`, captured so a relayout (width change)
- * can restore the user's place: reapply with `restoreAnchor`.
- */
 export function captureAnchor(layout: TimelineLayout, top: number): ScrollAnchor | null {
   const range = computeRowRange(layout, top, top + 1);
   if (range.end < range.start) return null;
@@ -313,7 +267,6 @@ export function captureAnchor(layout: TimelineLayout, top: number): ScrollAnchor
   return null;
 }
 
-/** New layout-box scrollTop that keeps the anchored asset's row in place. */
 export function restoreAnchor(layout: TimelineLayout, anchor: ScrollAnchor): number | null {
   for (const row of layout.rows) {
     if (row.kind !== 'assets') continue;

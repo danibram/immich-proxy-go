@@ -2,17 +2,6 @@ import { expect, test, type Page } from '@playwright/test';
 import { env, isIntegrationE2E } from './helpers/env';
 import { openShareByKey } from './helpers/share';
 
-/**
- * Stress spec for the blank-tile bug class the virtual window architecture
- * fixes by construction: with per-tile lazy-load state machines, a ghost
- * <img> event after an abort could strand a visible tile blank forever.
- * With the derived window, every derivation pass self-heals, so no amount
- * of scrubbing may leave a visible tile unloaded.
- *
- * Needs the large seeded album (e2e/scripts/seed-large-album.sh, ~520
- * assets) — skipped when LARGE_SHARE_KEY is not in the environment.
- */
-
 const LARGE_KEY = env('LARGE_SHARE_KEY');
 
 const SCRUB_TOP_PADDING = 40;
@@ -41,15 +30,12 @@ async function viewportFill(page: Page): Promise<ViewportFill> {
   });
 }
 
-/** Every tile inside the viewport must finish loading within 2s of settle. */
 async function expectViewportFilled(page: Page, label: string) {
-  await expect
-    .poll(async () => viewportFill(page), {
-      timeout: 2_000,
-      message: `viewport should fully load after ${label}`,
-    })
-    .toMatchObject({ blank: 0 });
-  expect((await viewportFill(page)).visible).toBeGreaterThan(0);
+  await expect(async () => {
+    const { visible, blank } = await viewportFill(page);
+    expect(visible, label).toBeGreaterThan(0);
+    expect(blank, label).toBe(0);
+  }).toPass({ timeout: 2_000 });
 }
 
 async function scrubberTrack(page: Page) {
@@ -74,7 +60,6 @@ async function dragScrubber(
   const track = await scrubberTrack(page);
   const yFor = (ratio: number) => track.yTop + (track.yBottom - track.yTop) * ratio;
 
-  // The grip follows the scroll position; grab it wherever it currently is.
   const grip = await page.locator('.scrub-grip').boundingBox();
   if (!grip) throw new Error('scrub grip not visible');
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
@@ -100,12 +85,11 @@ test.describe('Virtual window stress (integration)', () => {
     await openShareByKey(page, LARGE_KEY);
     await expectViewportFilled(page, 'initial load');
 
-    // 5 cycles of top->bottom->random-midpoint drags at varying speeds.
     const midpoints = [0.31, 0.77, 0.12, 0.58, 0.93];
     for (let cycle = 0; cycle < 5; cycle++) {
-      await dragScrubber(page, 0, 1, 25, 15); // fast sweep down
-      await dragScrubber(page, 1, 0, 40, 45); // slower sweep up
-      await dragScrubber(page, 0, midpoints[cycle], 12, 25); // dart to a midpoint
+      await dragScrubber(page, 0, 1, 25, 15);
+      await dragScrubber(page, 1, 0, 40, 45);
+      await dragScrubber(page, 0, midpoints[cycle], 12, 25);
 
       await expectViewportFilled(page, `drag cycle ${cycle + 1}`);
     }

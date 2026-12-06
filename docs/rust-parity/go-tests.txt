@@ -1,0 +1,7 @@
+?   	github.com/danibram/immich-proxy-go/cmd/server	[no test files]
+ok  	github.com/danibram/immich-proxy-go/internal/config	0.455s
+ok  	github.com/danibram/immich-proxy-go/internal/handlers	3.294s
+ok  	github.com/danibram/immich-proxy-go/internal/immich	1.441s
+ok  	github.com/danibram/immich-proxy-go/internal/middleware	0.878s
+ok  	github.com/danibram/immich-proxy-go/internal/sharecookie	1.807s
+ok  	github.com/danibram/immich-proxy-go/internal/upload	1.208s

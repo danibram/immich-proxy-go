@@ -1,0 +1,50 @@
+npm warn Unknown user config "python". This will stop working in the next major version of npm. See `npm help npmrc` for supported config options.
+
+> immich-proxy-go-web@1.17.0 build
+> vite build
+
+vite v6.4.3 building for production...
+transforming...
+Browserslist: browsers data (caniuse-lite) is 11 months old. Please run:
+  npx update-browserslist-db@latest
+  Why you should do it regularly: https://github.com/browserslist/update-db#readme
+✓ 1839 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                                                         0.66 kB │ gzip:   0.41 kB
+dist/assets/hash.worker-_NBKAyn5.js                                     4.59 kB
+dist/assets/bricolage-grotesque-vietnamese-500-normal-FzY9NZwK.woff2    5.10 kB
+dist/assets/bricolage-grotesque-vietnamese-700-normal-BLYPkJbo.woff2    5.11 kB
+dist/assets/bricolage-grotesque-vietnamese-600-normal-Ipewt4hn.woff2    5.12 kB
+dist/assets/bricolage-grotesque-vietnamese-500-normal-CAK5R6Iy.woff     6.76 kB
+dist/assets/bricolage-grotesque-vietnamese-700-normal-CHrFuVHU.woff     6.82 kB
+dist/assets/bricolage-grotesque-vietnamese-600-normal-BppAn7jL.woff     6.84 kB
+dist/assets/bricolage-grotesque-latin-ext-600-normal-CN5JKkBm.woff2    10.62 kB
+dist/assets/bricolage-grotesque-latin-ext-700-normal-fBkt-7fi.woff2    10.63 kB
+dist/assets/bricolage-grotesque-latin-ext-500-normal-DIhLz7G7.woff2    10.64 kB
+dist/assets/bricolage-grotesque-latin-ext-700-normal-BXpPFNFj.woff     13.70 kB
+dist/assets/bricolage-grotesque-latin-ext-500-normal-B0ZDNVGf.woff     13.74 kB
+dist/assets/bricolage-grotesque-latin-ext-600-normal-DF26P3Q7.woff     13.76 kB
+dist/assets/bricolage-grotesque-latin-700-normal-gtcctNPv.woff2        22.38 kB
+dist/assets/bricolage-grotesque-latin-600-normal-nxTgbNFE.woff2        22.46 kB
+dist/assets/bricolage-grotesque-latin-500-normal-DEDBoLFO.woff2        22.48 kB
+dist/assets/bricolage-grotesque-latin-700-normal-DvJDmrLu.woff         27.04 kB
+dist/assets/bricolage-grotesque-latin-600-normal-Bw0J83-2.woff         27.26 kB
+dist/assets/bricolage-grotesque-latin-500-normal-CV-uA8Lw.woff         27.28 kB
+dist/assets/geist-sans-latin-400-normal-gapTbOY8.woff2                 33.40 kB
+dist/assets/tagus-C47klU79.webp                                        34.43 kB
+dist/assets/geist-sans-latin-500-normal-uokXdC-Q.woff2                 34.72 kB
+dist/assets/geist-sans-latin-600-normal-DFOURf8L.woff2                 35.29 kB
+dist/assets/pastel-de-nata-BkSVpWFI.webp                               37.45 kB
+dist/assets/geist-sans-latin-400-normal-BOaIZNA2.woff                  38.91 kB
+dist/assets/geist-sans-latin-500-normal-CN2lyvyL.woff                  40.52 kB
+dist/assets/geist-sans-latin-600-normal-CA1yjETN.woff                  41.20 kB
+dist/assets/alfama-DY8tiLrS.webp                                       53.24 kB
+dist/assets/cascais-eHoh7FhK.webp                                      58.73 kB
+dist/assets/bougainvillea-CI_K2B9C.webp                                62.37 kB
+dist/assets/tram-DlKwOGdo.webp                                         72.30 kB
+dist/assets/index-CJKM7zFL.css                                         53.33 kB │ gzip:  11.11 kB
+dist/assets/AlbumDemo-Jm7BilvS.js                                       5.51 kB │ gzip:   2.69 kB
+dist/assets/browser-DMN3_0Vc.js                                         8.85 kB │ gzip:   4.43 kB
+dist/assets/index-CR74H4V4.js                                         388.63 kB │ gzip: 131.92 kB
+✓ built in 5.71s

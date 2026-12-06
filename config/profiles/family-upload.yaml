@@ -1,7 +1,3 @@
-# Profile: family-upload
-# Goal: allow uploads and downloads for trusted private sharing.
-# Note: Uploads are enabled per Immich shared link (allowUpload=true).
-
 immich:
   url: "http://immich:2283"
 

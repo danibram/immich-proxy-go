@@ -13,16 +13,15 @@ describe('ThroughputEstimator', () => {
   it('first rate sample seeds the EMA directly', () => {
     const est = new ThroughputEstimator(0.1);
     est.update(0, 0);
-    est.update(1000, 1000); // 1000 B in 1s
+    est.update(1000, 1000);
     expect(est.bytesPerSecond).toBe(1000);
   });
 
   it('smooths subsequent samples with alpha = 0.1', () => {
     const est = new ThroughputEstimator(0.1);
     est.update(0, 0);
-    est.update(1000, 1000); // seed: 1000 B/s
-    est.update(3000, 2000); // instant rate 2000 B/s
-    // 0.1 * 2000 + 0.9 * 1000 = 1100
+    est.update(1000, 1000);
+    est.update(3000, 2000);
     expect(est.bytesPerSecond).toBeCloseTo(1100, 5);
   });
 
@@ -30,7 +29,7 @@ describe('ThroughputEstimator', () => {
     const est = new ThroughputEstimator(0.1);
     est.update(0, 0);
     est.update(1000, 1000);
-    est.update(999999, 1100); // 100ms later: ignored
+    est.update(999999, 1100);
     expect(est.bytesPerSecond).toBe(1000);
   });
 
@@ -38,16 +37,16 @@ describe('ThroughputEstimator', () => {
     const est = new ThroughputEstimator(0.1);
     est.update(0, 0);
     est.update(1000, 1000);
-    est.update(500, 2000); // a retry reset a file's progress
-    expect(est.bytesPerSecond).toBe(1000); // unchanged, no negative rate
-    est.update(1500, 3000); // 1000 B over 1s from the new baseline
+    est.update(500, 2000);
+    expect(est.bytesPerSecond).toBe(1000);
+    est.update(1500, 3000);
     expect(est.bytesPerSecond).toBeCloseTo(0.1 * 1000 + 0.9 * 1000, 5);
   });
 
   it('computes ETA from the smoothed rate', () => {
     const est = new ThroughputEstimator(0.1);
     est.update(0, 0);
-    est.update(1000, 1000); // 1000 B/s
+    est.update(1000, 1000);
     expect(est.etaSeconds(5000)).toBeCloseTo(5, 5);
     expect(est.etaSeconds(0)).toBe(0);
   });

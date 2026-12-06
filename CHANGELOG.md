@@ -5,6 +5,226 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.21.0] - 2026-12-03
+
+### Gardening
+
+This release makes the repository easier for people and coding agents to work in. A contributor changing a download rule can now find it in `share`, follow it through the ZIP workflow, and run the HTTP contract tests to see what a visitor would receive.
+
+- Rust is the only backend. Local development, CI and Docker now build the same implementation. Anyone who needs to build the retired Go target can use the `v1.20.0` source tag.
+- The backend groups code by responsibility. `share` owns the public view and transfer permissions, `download` owns ZIP jobs, `upload` owns upload sessions, and `immich` handles differences between Immich v2 and v3. The glossary and diagrams explain how the pieces fit together. [Domain glossary](https://github.com/danibram/immich-proxy-go/blob/v1.21.0/CONTEXT.md) · [Architecture guide](https://github.com/danibram/immich-proxy-go/blob/v1.21.0/docs/architecture.md)
+- The gallery uses one description of an upload chunk. Its byte offset and length determine the HTTP range and whether it completes the file. Tests cover the last short chunk and the wait for Immich to acknowledge it.
+- CI compares the public HTTP contract with the released Rust binary, including signed cookies, share permissions, response headers and ZIP contents. The release workflow checks that each native image serves both a health response and a gallery asset before publishing the multi-platform tag.
+
+### Fixes
+
+- A file that exceeds the chunked upload limit can now use a direct upload when it fits the direct limit. Pausing the upload queue during retry backoff also prevents a new file attempt until the visitor resumes.
+- The upload sheet distinguishes sending bytes from waiting for Immich. Finishing the request body now triggers the processing indicator explicitly.
+- Switching albums while a ZIP is being prepared keeps subsequent polls and the download URL on the share that created the job.
+- When the browser cannot create a canvas for a protected image, the viewer now retries the image and can fall back to a smaller preview.
+
+## [1.20.0] - 2026-12-03
+
+### Changes
+
+- The published amd64 and arm64 images now run the Rust proxy. Existing album URLs and configuration still work. The Go backend remains available with `docker build --target go .`.
+- The gallery checks access in the background. Visitors can keep browsing while Immich responds. If Immich revokes access, the gallery closes or asks for the album password.
+- Repeated thumbnail and video requests can reuse an access check for up to five minutes. Originals, uploads and ZIP downloads check permissions before serving the request.
+- Multi-photo downloads show progress while the server packages the ZIP and while the browser receives it. A failed transfer appears in the download dialog.
+
+## [1.19.0] - 2026-12-03
+
+### Features
+
+- Publish the project homepage and interactive album demo
+
+## [1.18.0] - 2026-12-03
+
+### Features
+
+- Open the photo picker in one tap and start uploads from album drops
+
+- Animate album header collapse and selection with a reversible horizontal flip
+
+
+### Performance
+
+- Begin uploading large selections while later files are still being prepared
+
+## [1.17.0] - 2026-08-23
+
+### Documentation
+
+- 📝 Document the single-route chunked protocol
+
+Rewrite the api.md chunked section for POST /upload + DELETE /upload/{id}
+with the Content-Range and X-Upload-* headers, and drop the 4-route docs.
+Document max_upload_sessions_per_share, the spool budget, and the
+16384 MB upper bound on max_chunked_upload_size in config.md and config.yaml.
+
+
+### Features
+
+- ✨ Chunked uploads: split large files under Cloudflare's 100 MB cap
+
+photos.dbr.io sits behind Cloudflare's free plan, which rejects request
+bodies over 100 MB at the edge. Every video upload died there: upload-check
+passed, the POST /api/assets that followed never reached the origin.
+
+The client now slices any file over the chunk size (50 MB by default), PUTs
+the pieces, and the proxy spools them to disk and streams the reassembled
+file to Immich as one ordinary multipart upload. Same checksum dedupe, same
+album association, same response relayed back, so the queue's state machine
+is untouched: uploadAssetChunked slots in as deps.uploadFile.
+
+Backend
+- internal/upload: session store (in-memory map + per-session spool dir),
+  temp-file-plus-rename chunk writes, lazy concatenating reader, TTL sweep
+  on a 5 minute ticker, spool root wiped at startup.
+- Four endpoints inside the existing /s/{key}/api group, so hotlink
+  protection and the general rate limiter apply. Every one runs the same
+  gates as UploadAsset and 404s a session opened under another share key.
+- Completion verifies chunk presence and size, re-checks the declared SHA-1
+  before contacting Immich (422 on mismatch), then streams through io.Pipe.
+  Session dies on success and on 4xx; a 5xx keeps it so completion can be
+  retried without resending bytes.
+- Per-request read/write deadlines are cleared on the chunk and completion
+  handlers: the server-wide 30s/60s values are sized for small API calls.
+- Album-add plus response relay extracted from UploadAsset into
+  relayUploadResponse, shared by both paths.
+
+Frontend
+- The XHR stall watchdog moved into sendWithWatchdog and is reused by
+  uploadAsset and uploadChunk. Completion sends no body, so it gets only an
+  absolute timeout.
+- Progress is completedBytes + inFlightLoaded, capped at 99 until completion
+  resolves; 99.9 marks "proxy is talking to Immich" and shows "Processing…".
+- Two extra attempts per chunk for retryable errors; a permanent status
+  aborts the session and rethrows so the queue classifies it (413 stays
+  "too large"). Any terminal failure DELETEs the session.
+- Files over the advertised maximum fail as 413 client-side, before a byte
+  travels.
+
+The proxy advertises chunk size, chunked maximum and single-request maximum
+as ipp-upload-* meta tags; chunked-max 0 pins the client to single-shot.
+
+
+### Refactor
+
+- ♻️ Collapse chunked uploads to one Content-Range route
+
+Replace the 4-route session protocol (create/PUT/complete/DELETE) with a
+single POST /s/{key}/api/upload that carries every chunk, plus a small
+DELETE /upload/{uploadId} abort. The chunk at offset 0 creates the session
+and declares the file; the chunk that completes it triggers the forward to
+Immich in the same request. Sessions are keyed by {shareKey, uploadId}.
+
+Removing the interaction between routes closes the DELETE-vs-PUT and
+complete-vs-GC bug classes and drops two round-trips.
+
+Security fixes carried over from the review:
+- Forward through the no-total-timeout media client (UploadAssetStreaming),
+  so a multi-gigabyte upload is no longer killed by the 30s API client.
+- Clear the server write deadline on every chunk and an idle read deadline
+  (re-armed per Read) on the body, so a slow chunk still gets its 204 and a
+  slowloris cannot pin a goroutine and an fd.
+- Normalize the declared content type through mime.ParseMediaType, rejecting
+  CR/LF, so nothing can be smuggled into the Immich multipart part header.
+- Seal the session (remove it from the live map) before the forward, so no
+  re-write, DELETE or sweep can change the verified bytes or unlink them
+  mid-stream. A per-instance random spool dir keeps a re-created uploadId
+  from colliding with an in-flight forward.
+- Account committed spool bytes against a per-instance budget, guard
+  concurrent writes to one index, and add a per-share session cap so one
+  share cannot claim the whole pool. Only a successful write refreshes
+  lastActivity, so a failed request cannot keep an idle slot alive.
+- Robust Destroy/Sweep: removeAllRetry retries on ENOTEMPTY and logs a
+  non-nil error instead of dropping it.
+- NewStore refuses a non-empty dir it did not create; config validates an
+  upper bound on max_chunked_upload_size and the spool dir.
+- Truncated body is a 400 at Info; chunkReader guards a zero-length read.
+- The SPA advertises chunking from the resolved store state, so a spool that
+  failed to open falls back to single-shot instead of 404-ing large files.
+
+- ♻️ Rewrite the web chunked uploader to the single-route protocol
+
+The client now generates an upload id, slices the file by the advertised
+chunk size, and POSTs each piece to /upload with a Content-Range; the first
+chunk carries the file metadata headers. Per-chunk retry for retryable
+errors, permanent 4xx aborts, and abort on any terminal failure (the server
+cleans up on every outcome, so this is best-effort).
+
+The final chunk carries the forward to Immich, so sendWithWatchdog gains
+disableStallAfterUpload: once the body is fully sent the stall watchdog is
+disarmed and only the absolute timeout governs the long forward. Progress is
+committed plus in-flight over file size, capped at 99, then Processing once
+the final chunk's bytes are sent.
+
+The queue.uploadFile contract is unchanged. routeUpload now uses the larger
+of the chunked and single caps as its hard ceiling.
+
+
+### Security
+
+- 🔒 Chunked upload: free the slot on a bad first chunk, widen the forward header timeout
+
+A first chunk whose declared range did not match its length created the
+session before the length check ran, so ~11 one-byte requests filled a
+share's session cap and locked it out of uploads until the 2h TTL sweep.
+Validate the range against the declared total and chunk size before
+reserving a session, and DiscardIfEmpty frees a session whose first write
+failed. The forward to Immich now uses a client with a 5m response-header
+budget: its header phase begins after a multi-GB body is written, which the
+30s media client could cut short and false-fail an upload that landed.
+
+
+### Testing
+
+- ✅ Test the single-route chunked protocol and its security fixes
+
+Store-level tests (internal/upload, run with -race): cap and per-share
+reservation, idempotent re-PUT accounting, concurrent same-index guard, the
+spool budget, TTL sweep with accounting, seal hides a session from the sweep,
+a foreign-dir NewStore refusal, and the DELETE-racing-write orphan check over
+300 rounds.
+
+Handler tests rewritten to the one-route protocol: lifecycle, wrong range and
+misalignment, CRLF content type rejected before spooling, checksum mismatch,
+cross-share isolation, per-share budget with no lastActivity refresh on a
+failed request, oversize, idle sweep, re-PUT, disabled, first-chunk
+validation, name sanitization, duplicate relay, abort, and a mid-forward
+re-write refused with the forwarded bytes unchanged.
+
+- ✅ Add a chunked-upload e2e case behind a body cap
+
+A second Caddy site (caddy-chunked, port 8082) caps request bodies at 2 MB,
+standing in for Cloudflare's edge limit. assert-chunked-upload.sh uploads a
+noise PNG a few MB large through the reverse proxy: a single POST /assets is
+rejected with 413 by the cap, the same file uploaded in 1 MB chunks is
+accepted, and the stored original fetched back through the share has the same
+SHA-1 as the fixture. Runs under caddy after the scenarios unless
+--no-chunked-upload is passed.
+
+## [1.16.1] - 2026-07-22
+
+### Bug Fixes
+
+- 🐛 Mobile hero actions were untappable under the sticky topbar
+
+The redesigned mobile header put the actions in the hero's first row —
+spatially under the expanded topbar, which is an EMPTY transparent sticky
+strip (z-30) at that moment. Every tap on the '+' landed on the topbar and
+died; a long-press 'worked' only because the incidental scroll collapsed
+the header, moving the actions into the real topbar. Verified by hit-test
+in production: elementFromPoint on the button center returned .topbar.
+
+- The expanded mobile topbar no longer intercepts events
+  (pointer-events: none until collapsed / selection mode).
+- Touch targets bumped 38px -> 40px (PRODUCT.md floor).
+- New e2e: mobile hit-test + tap on '+' opens the upload sheet (regression
+  pin), desktop Add photos opens the sheet; upload modal gains a root
+  testid.
+
 ## [1.16.0] - 2026-07-15
 
 ### Features

@@ -1,0 +1,37 @@
+immich	backend	edge	scenario	check	result
+3.4.2	go	caddy	downloads-on-metadata-on	assert-proxy + assert-share-security	pass
+3.4.2	go	caddy	downloads-on-metadata-on	Playwright	88
+3.4.2	go	traefik	downloads-on-metadata-on	assert-proxy + assert-share-security	pass
+3.4.2	go	traefik	downloads-on-metadata-on	Playwright	88
+3.4.2	go	caddy	downloads-off-metadata-on	assert-proxy + assert-share-security	pass
+3.4.2	go	caddy	downloads-off-metadata-on	Playwright	19
+3.4.2	go	traefik	downloads-off-metadata-on	assert-proxy + assert-share-security	pass
+3.4.2	go	traefik	downloads-off-metadata-on	Playwright	19
+3.4.2	go	caddy	downloads-on-metadata-off	assert-proxy + assert-share-security	pass
+3.4.2	go	caddy	downloads-on-metadata-off	Playwright	19
+3.4.2	go	traefik	downloads-on-metadata-off	assert-proxy + assert-share-security	pass
+3.4.2	go	traefik	downloads-on-metadata-off	Playwright	19
+3.4.2	go	caddy	hotlink	Playwright	2
+3.4.2	go	traefik	hotlink	Playwright	2
+3.4.2	go	caddy	2 MiB body cap	POST /assets	413
+3.4.2	go	caddy	2 MiB body cap	POST /upload	4 chunks, 3633058 bytes
+3.4.2	go	caddy	2 MiB body cap	GET original SHA-1	01941c440fc759b63386c152e4422345092e550e
+3.4.2	go	caddy	2 MiB body cap	chunked round trip	pass
+3.4.2	rust	caddy	downloads-on-metadata-on	assert-proxy + assert-share-security	pass
+3.4.2	rust	caddy	downloads-on-metadata-on	Playwright	88
+3.4.2	rust	traefik	downloads-on-metadata-on	assert-proxy + assert-share-security	pass
+3.4.2	rust	traefik	downloads-on-metadata-on	Playwright	88
+3.4.2	rust	caddy	downloads-off-metadata-on	assert-proxy + assert-share-security	pass
+3.4.2	rust	caddy	downloads-off-metadata-on	Playwright	19
+3.4.2	rust	traefik	downloads-off-metadata-on	assert-proxy + assert-share-security	pass
+3.4.2	rust	traefik	downloads-off-metadata-on	Playwright	19
+3.4.2	rust	caddy	downloads-on-metadata-off	assert-proxy + assert-share-security	pass
+3.4.2	rust	caddy	downloads-on-metadata-off	Playwright	19
+3.4.2	rust	traefik	downloads-on-metadata-off	assert-proxy + assert-share-security	pass
+3.4.2	rust	traefik	downloads-on-metadata-off	Playwright	19
+3.4.2	rust	caddy	hotlink	Playwright	2
+3.4.2	rust	traefik	hotlink	Playwright	2
+3.4.2	rust	caddy	2 MiB body cap	POST /assets	413
+3.4.2	rust	caddy	2 MiB body cap	POST /upload	4 chunks, 3633058 bytes
+3.4.2	rust	caddy	2 MiB body cap	GET original SHA-1	01941c440fc759b63386c152e4422345092e550e
+3.4.2	rust	caddy	2 MiB body cap	chunked round trip	pass

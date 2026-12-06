@@ -1,5 +1,5 @@
 import { createRoot, createSignal } from 'solid-js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useViewerCarousel } from './useViewerCarousel';
 
 function flushEffects(): Promise<void> {
@@ -7,7 +7,18 @@ function flushEffects(): Promise<void> {
 }
 
 describe('useViewerCarousel', () => {
+  const observe = vi.fn();
+  beforeEach(() => {
+    observe.mockClear();
+    vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
+      observe = observe;
+      unobserve() {}
+      disconnect() {}
+    });
+  });
+
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -17,21 +28,9 @@ describe('useViewerCarousel', () => {
       createRoot(async (dispose) => {
         const [index, setIndex] = createSignal(0);
         const [stageEl, setStageEl] = createSignal<HTMLDivElement | undefined>(undefined);
-        const observe = vi.fn();
 
         const div = document.createElement('div');
         Object.defineProperty(div, 'clientWidth', { value: 320, configurable: true });
-        vi.stubGlobal(
-          'ResizeObserver',
-          class {
-            constructor(cb: ResizeObserverCallback) {
-              observe();
-              cb([{ contentRect: { width: 320 } } as ResizeObserverEntry], this);
-            }
-            observe() {}
-            disconnect() {}
-          }
-        );
 
         useViewerCarousel({
           index,
@@ -59,16 +58,6 @@ describe('useViewerCarousel', () => {
         const onIndexChange = vi.fn((i: number) => setIndex(i));
         const div = document.createElement('div');
         Object.defineProperty(div, 'clientWidth', { value: 400, configurable: true });
-        vi.stubGlobal(
-          'ResizeObserver',
-          class {
-            constructor(cb: ResizeObserverCallback) {
-              cb([{ contentRect: { width: 400 } } as ResizeObserverEntry], this);
-            }
-            observe() {}
-            disconnect() {}
-          }
-        );
 
         const carousel = useViewerCarousel({
           index,
@@ -89,21 +78,21 @@ describe('useViewerCarousel', () => {
           target: child,
           currentTarget: track,
           propertyName: 'opacity',
-        } as TransitionEvent);
+        });
         expect(onIndexChange).not.toHaveBeenCalled();
 
         carousel.onTransitionEnd({
           target: track,
           currentTarget: track,
           propertyName: 'opacity',
-        } as TransitionEvent);
+        });
         expect(onIndexChange).not.toHaveBeenCalled();
 
         carousel.onTransitionEnd({
           target: track,
           currentTarget: track,
           propertyName: 'transform',
-        } as TransitionEvent);
+        });
         expect(onIndexChange).toHaveBeenCalledWith(1);
 
         dispose();
@@ -121,16 +110,6 @@ describe('useViewerCarousel', () => {
         const onIndexChange = vi.fn((i: number) => setIndex(i));
         const div = document.createElement('div');
         Object.defineProperty(div, 'clientWidth', { value: 400, configurable: true });
-        vi.stubGlobal(
-          'ResizeObserver',
-          class {
-            constructor(cb: ResizeObserverCallback) {
-              cb([{ contentRect: { width: 400 } } as ResizeObserverEntry], this);
-            }
-            observe() {}
-            disconnect() {}
-          }
-        );
 
         const carousel = useViewerCarousel({
           index,
@@ -160,16 +139,6 @@ describe('useViewerCarousel', () => {
         const onIndexChange = vi.fn((i: number) => setIndex(i));
         const div = document.createElement('div');
         Object.defineProperty(div, 'clientWidth', { value: 400, configurable: true });
-        vi.stubGlobal(
-          'ResizeObserver',
-          class {
-            constructor(cb: ResizeObserverCallback) {
-              cb([{ contentRect: { width: 400 } } as ResizeObserverEntry], this);
-            }
-            observe() {}
-            disconnect() {}
-          }
-        );
 
         const carousel = useViewerCarousel({
           index,

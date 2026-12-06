@@ -1,19 +1,5 @@
+import type { UploadOptions, UploadResult } from './protocol';
 import { AdaptiveConcurrencyPolicy } from './pool';
-
-// UploadQueue is the framework-agnostic state machine behind the upload UI:
-// hash → dedupe-check → adaptive parallel upload, with pause/resume and
-// retry. It knows nothing about Solid or the DOM — the modal subscribes via
-// onChange and renders snapshots; tests drive it with fake deps.
-//
-// Per-file lifecycle:
-//   pending → hashing → checking → queued → uploading → done
-//                                        ↘ duplicate (zero bytes uploaded)
-//                              uploading ↘ failed  (queue advances; see failureKind)
-//                              uploading → queued  (failure while offline: not a verdict)
-//
-// The retry loop lives HERE, not in the API client: the queue owns attempt
-// state (rendered by the UI), notifies the adaptive policy, and fires the
-// analytics hook — one attempt = one deps.uploadFile call.
 
 export type UploadItemStatus =
   | 'pending'
@@ -25,12 +11,10 @@ export type UploadItemStatus =
   | 'duplicate'
   | 'failed';
 
-/** Why a failed item failed, classified at the edge — never a raw message. */
 export type UploadFailureKind = 'too-large' | 'error';
 
 export interface UploadFailure {
   kind: UploadFailureKind;
-  /** Optional short display detail (e.g. "HTTP 500"). Never a response body. */
   detail?: string;
 }
 
@@ -43,19 +27,14 @@ export interface UploadQueueItem {
   id: number;
   file: File;
   status: UploadItemStatus;
-  /** Upload progress 0–100 (percent of this file's bytes). */
   progress: number;
   checksum?: string;
   failureKind?: UploadFailureKind;
   failureDetail?: string;
+  forwarding?: boolean;
   attempt?: number;
   maxAttempts?: number;
   assetId?: string;
-}
-
-export interface UploadOutcome {
-  id: string;
-  status?: string; // "created" | "duplicate" | "replaced" on current Immich
 }
 
 export interface UploadQueueSummary {
@@ -66,29 +45,16 @@ export interface UploadQueueSummary {
 
 export interface UploadQueueDeps {
   hashFile(file: File): Promise<string>;
-  /** Batch dedupe check; resolves a map keyed by checksum. */
   checkExisting(
     files: Array<{ name: string; checksum: string }>
   ): Promise<Map<string, { exists: boolean; assetId?: string }>>;
-  /** Single upload attempt; the queue drives retries around it. */
-  uploadFile(
-    file: File,
-    opts: {
-      checksum?: string;
-      onProgress: (percent: number) => void;
-    }
-  ): Promise<UploadOutcome>;
-  /** Classify a terminal failure for display. */
+  uploadFile(file: File, options: UploadOptions): Promise<UploadResult>;
   classifyFailure(error: unknown): UploadFailure;
-  /** Retryable-class errors get more attempts and feed the adaptive policy. */
   isRetryable(error: unknown): boolean;
-  /** Backoff schedule between attempts; attempts = length + 1. Default: no retries. */
   retryDelaysMs?: () => number[];
   isOnline?: () => boolean;
   onChange?: (items: UploadQueueItem[]) => void;
-  /** Fires each time the queue drains to idle after doing work. */
   onSettled?: (summary: UploadQueueSummary) => void;
-  /** A retryable failure scheduled another attempt (1-based, for analytics/UI). */
   onRetryScheduled?: (attempt: number, maxAttempts: number) => void;
   policy?: AdaptiveConcurrencyPolicy;
 }
@@ -148,8 +114,6 @@ export class UploadQueue {
   }
 
   pause(): void {
-    // Stop starting new uploads; in-flight requests ride on. Failures that
-    // arrive while offline re-queue instead of counting as verdicts.
     this.paused = true;
     this.emit();
   }
@@ -177,7 +141,6 @@ export class UploadQueue {
     return requeued;
   }
 
-  /** Remove a single not-in-flight item. Returns it when removed. */
   remove(id: number): UploadQueueItem | undefined {
     const index = this.items.findIndex((item) => item.id === id);
     if (index === -1 || this.items[index].status === 'uploading') return undefined;
@@ -186,7 +149,6 @@ export class UploadQueue {
     return removed;
   }
 
-  /** Remove finished items (done + duplicate). Returns them. */
   clearCompleted(): UploadQueueItem[] {
     const cleared = this.items.filter(
       (item) => item.status === 'done' || item.status === 'duplicate'
@@ -198,7 +160,6 @@ export class UploadQueue {
     return cleared;
   }
 
-  /** Drop everything (modal closed while idle). Returns the dropped items. */
   reset(): UploadQueueItem[] {
     const all = this.items;
     this.items = [];
@@ -220,11 +181,14 @@ export class UploadQueue {
     };
   }
 
-  // ---- pipeline ----
-
   private async processBatch(ids: number[]): Promise<void> {
-    // Hash sequentially (one worker, constant memory), then one dedupe check
-    // for the whole selection so already-uploaded files cost zero bytes.
+    const batchSize = 8;
+    for (let offset = 0; offset < ids.length && !this.disposed; offset += batchSize) {
+      await this.prepareUploads(ids.slice(offset, offset + batchSize));
+    }
+  }
+
+  private async prepareUploads(ids: number[]): Promise<void> {
     for (const id of ids) {
       const item = this.find(id);
       if (!item || item.status !== 'pending') continue;
@@ -233,7 +197,6 @@ export class UploadQueue {
       try {
         item.checksum = await this.deps.hashFile(item.file);
       } catch {
-        // No checksum: upload anyway; Immich dedupes server-side regardless.
         item.checksum = undefined;
       }
       if (this.disposed) return;
@@ -262,8 +225,6 @@ export class UploadQueue {
           }
         }
       } catch {
-        // Check unavailable: fall back to per-file dedupe via the checksum
-        // header on the upload POST itself.
       }
     }
 
@@ -281,8 +242,6 @@ export class UploadQueue {
   private pump(): void {
     if (this.paused || this.disposed) return;
 
-    // Start queued items in order while the policy allows. A blocked large
-    // file is skipped (not a barrier) so photos keep flowing around a video.
     const running = this.items.filter((item) => item.status === 'uploading');
     for (const item of this.items) {
       if (running.length >= this.policy.concurrency) break;
@@ -295,10 +254,10 @@ export class UploadQueue {
     }
   }
 
-  /** Reset an item to queued with a clean slate (offline park, manual retry). */
   private park(item: UploadQueueItem): void {
     item.status = 'queued';
     item.progress = 0;
+    item.forwarding = false;
     item.failureKind = undefined;
     item.failureDetail = undefined;
     item.attempt = undefined;
@@ -310,17 +269,24 @@ export class UploadQueue {
     const maxAttempts = delays.length + 1;
     item.status = 'uploading';
     item.progress = 0;
+    item.forwarding = false;
     item.failureKind = undefined;
     item.failureDetail = undefined;
     item.attempt = 1;
     item.maxAttempts = maxAttempts;
     this.emit();
 
-    for (;;) {
+    for (let attempt = 1; ; attempt++) {
       try {
         const outcome = await this.deps.uploadFile(item.file, {
           checksum: item.checksum,
+          onForwarding: () => {
+            item.forwarding = true;
+            item.progress = 100;
+            this.emit();
+          },
           onProgress: (percent) => {
+            item.forwarding = false;
             item.progress = percent;
             this.emit();
           },
@@ -328,31 +294,29 @@ export class UploadQueue {
         this.policy.noteSuccess();
         item.assetId = outcome.id;
         item.progress = 100;
-        // The server may answer 200 {status:"duplicate"} — either instantly
-        // via the checksum header, or after a retry whose first attempt
-        // actually landed. Either way: it's in the album, zero further cost.
         item.status = outcome.status === 'duplicate' ? 'duplicate' : 'done';
         break;
       } catch (error) {
         if (this.deps.isOnline && !this.deps.isOnline()) {
-          // Offline is not a verdict on the file. Park it; the online
-          // handler resumes the queue and it gets a fresh set of attempts.
           this.park(item);
           break;
         }
         const retryable = this.deps.isRetryable(error);
         if (retryable) {
-          // Stall or transient failure: the network is struggling — the
-          // policy's single notification point.
           this.policy.noteRetryableFailure();
         }
-        if (retryable && item.attempt! < maxAttempts) {
-          item.attempt! += 1;
+        if (retryable && attempt < maxAttempts) {
+          item.attempt = attempt + 1;
+          item.forwarding = false;
           item.progress = 0;
-          this.deps.onRetryScheduled?.(item.attempt!, maxAttempts);
+          this.deps.onRetryScheduled?.(attempt + 1, maxAttempts);
           this.emit();
-          await new Promise((resolve) => setTimeout(resolve, delays[item.attempt! - 2]));
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt - 1]));
           if (this.disposed) return;
+          if (this.paused) {
+            this.park(item);
+            break;
+          }
           continue;
         }
         const failure = this.deps.classifyFailure(error);

@@ -1,9 +1,11 @@
-import { For, onCleanup, onMount } from 'solid-js';
+import { SlidersHorizontal } from 'lucide-solid';
+import { For, lazy, onCleanup, onMount } from 'solid-js';
 import { captureEvent, registerPage, unregisterPage } from '~/analytics';
 import BrandMark from '~/components/BrandMark';
 import { LOCALE_NAMES, locale, setLocale, SUPPORTED_LOCALES, t, type Locale } from '~/i18n';
 
-const GITHUB_URL = 'https://github.com/danibram/immich-proxy-go';
+const REPOSITORY = 'danibram/immich-proxy-go';
+const GITHUB_URL = `https://github.com/${REPOSITORY}`;
 
 function GitHubIcon() {
   return (
@@ -13,17 +15,8 @@ function GitHubIcon() {
   );
 }
 
-function LockIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-      <rect x="4" y="11" width="16" height="10" rx="2" />
-      <path d="M8 11V8a4 4 0 018 0v3" />
-    </svg>
-  );
-}
+const AlbumDemo = lazy(() => import('~/demo/AlbumDemo'));
 
-// Feature/security copy is translated (see i18n dictionaries); the icons stay
-// here and are paired with the translated items by index.
 const FEATURE_ICONS = [
   <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
     <rect x="3" y="4" width="7" height="7" rx="1.5" />
@@ -68,6 +61,7 @@ const SECURITY_ICONS = [
     <path d="M18 8A6 6 0 006 8c0 7-3 9-3 9h18s-3-2-3-9" />
     <path d="M10 21a2 2 0 004 0" />
   </svg>,
+  <SlidersHorizontal class="ic" aria-hidden="true" />,
 ];
 
 function LanguageSelect() {
@@ -143,49 +137,14 @@ export default function HomePage() {
               <GitHubIcon />
               {home().hero.viewGithub}
             </a>
-            <a class="landing-btn landing-btn--ghost" href="#start">
-              {home().hero.quickStart}
+            <a class="landing-btn landing-btn--ghost" href="#demo">
+              {home().hero.tryDemo}
             </a>
-          </div>
-          <div class="tech">
-            <span>Go</span>
-            <span class="tsep" />
-            <span>SolidJS</span>
-            <span class="tsep" />
-            <span>Tailwind</span>
-            <span class="tsep" />
-            <span>Docker</span>
-          </div>
-
-          <div class="landing-mock" role="img" aria-label={home().hero.mockPreview}>
-            <div class="landing-mock-bar">
-              <div class="dots">
-                <i />
-                <i />
-                <i />
-              </div>
-              <div class="url">
-                <LockIcon />
-                photos.example.com/s/<span style={{ color: '#dcfce7' }}>summer-trip</span>
-              </div>
-            </div>
-            <div class="landing-mock-body">
-              <div class="landing-mock-scrub">
-                <span class="thumb" />
-              </div>
-              <div class="landing-mock-date">{home().hero.mockDate}</div>
-              <div class="landing-mock-grid">
-                <div class="ph ph-a" style={{ 'grid-column': 'span 4' }} />
-                <div class="ph ph-b vid" style={{ 'grid-column': 'span 5' }} />
-                <div class="ph ph-c" style={{ 'grid-column': 'span 3' }} />
-                <div class="ph ph-d" style={{ 'grid-column': 'span 3' }} />
-                <div class="ph ph-e" style={{ 'grid-column': 'span 4' }} />
-                <div class="ph ph-f" style={{ 'grid-column': 'span 5' }} />
-              </div>
-            </div>
           </div>
         </div>
       </section>
+
+      <AlbumDemo />
 
       <section class="landing-section landing-section--cream" id="features">
         <div class="landing-wrap">
@@ -248,7 +207,7 @@ export default function HomePage() {
                   <span class="k">immich-public-proxy:</span>
                   {'\n'}
                   {'    '}
-                  <span class="k">image:</span> <span class="s">ghcr.io/dbr/immich-public-proxy:latest</span>
+                  <span class="k">image:</span> <span class="s">ghcr.io/{REPOSITORY}:latest</span>
                   {'\n'}
                   {'    '}
                   <span class="k">environment:</span>

@@ -1,8 +1,8 @@
 import { ChevronLeft, ChevronRight, Download, ImageOff, Info, Maximize2, Minimize2, X, ZoomIn, ZoomOut } from 'lucide-solid';
-import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
-import { captureEvent } from '~/analytics';
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from 'solid-js';
 import { api } from '~/api/client';
 import type { Asset } from '~/api/types';
+import { useDemoShare, useShareCapture, useShareThumbnail } from '~/demo/context';
 import { t } from '~/i18n';
 import { useViewerCarousel } from '~/hooks/useViewerCarousel';
 import { useViewerZoom } from '~/hooks/useViewerZoom';
@@ -39,22 +39,16 @@ function ViewerSlide(props: {
   interacting?: boolean;
   highQuality?: boolean;
 }) {
-  // The slide loads `preview` (and `fullsize` on zoom, as before) with a
-  // retry-once-then-downgrade ladder; while it loads, the small `thumbnail`
-  // the grid already put in the browser cache is shown as an instant poster
-  // over the thumbhash base layer — no blank slides (the PhotoSwipe `msrc`
-  // idea). The ladder resets when the zoom quality toggles.
+  const thumbnail = useShareThumbnail();
   const loader = createRetryingImage({
     sizes: () =>
       props.current && props.highQuality
         ? (['fullsize', 'preview', 'thumbnail'] as const)
         : (['preview', 'thumbnail'] as const),
-    urlFor: (size, retry) => api.getThumbnailUrl(props.asset.id, size) + (retry ? '&retry=1' : ''),
-    // Carousel slides are reused across navigation (props swap, component
-    // persists), so a failed/loaded state must not leak to the next asset.
+    urlFor: (size, retry) => thumbnail(props.asset.id, size, retry),
     key: () => props.asset.id,
   });
-  const posterUrl = () => api.getThumbnailUrl(props.asset.id, 'thumbnail');
+  const posterUrl = () => thumbnail(props.asset.id, 'thumbnail');
   const hashUrl = () => thumbhashToDataURL(props.asset.thumbhash);
 
   return (
@@ -117,7 +111,7 @@ function ViewerSlide(props: {
         <ViewerVideoLayer
           assetId={props.asset.id}
           duration={props.asset.duration}
-          posterUrl={api.getThumbnailUrl(props.asset.id, 'preview')}
+          posterUrl={thumbnail(props.asset.id, 'preview')}
         />
       </Show>
     </div>
@@ -125,22 +119,16 @@ function ViewerSlide(props: {
 }
 
 export default function AssetViewer() {
+  const demo = useDemoShare();
+  const captureEvent = useShareCapture();
   const [showInfo, setShowInfo] = createSignal(false);
   const [stageEl, setStageEl] = createSignal<HTMLDivElement>();
   const [viewerEl, setViewerEl] = createSignal<HTMLDivElement>();
   const [fullscreenAvailable, setFullscreenAvailable] = createSignal(false);
   const [fullscreen, setFullscreen] = createSignal(false);
   const [historyReady, setHistoryReady] = createSignal(false);
-  // Every viewed image is its own history entry (the Google Photos model):
-  // browser Back steps through previously viewed images before closing the
-  // viewer. `viewerDepth` mirrors how deep into our own entries the current
-  // position is, so close() can unwind them all with a single history.go().
-  // popstate-driven navigation must not push again, hence the suppress flag.
   let viewerDepth = 0;
   let lastHistoryId: string | null = null;
-  // Pushes are debounced: browsers rate-limit pushState (Safari throws past
-  // ~100 calls/30s) and rapid swipes shouldn't mint an entry per flicked-past
-  // image anyway — only the image the user settles on gets one.
   let historyPushTimer: number | null = null;
 
   const index = () => selectedAssetIndex();
@@ -187,12 +175,12 @@ export default function AssetViewer() {
   }
 
   function requestClose() {
-    // A pending debounced push firing after the unwind would resurrect a
-    // hash entry on a closed viewer.
+    if (demo) {
+      closeWithTransition();
+      return;
+    }
     cancelPendingHistoryPush();
     if (viewerDepth > 0) {
-      // One jump past all our image entries; the resulting popstate lands on
-      // the hash-less gallery entry and closes the viewer.
       window.history.go(-viewerDepth);
       return;
     }
@@ -207,8 +195,6 @@ export default function AssetViewer() {
       if (document.fullscreenElement) await document.exitFullscreen();
       else await el.requestFullscreen();
     } catch {
-      // Browser or embedding policy denied fullscreen; the normal viewer
-      // remains fully usable, so no disruptive error surface is needed.
     }
   }
 
@@ -282,9 +268,6 @@ export default function AssetViewer() {
 
   createEffect(() => {
     const id = current().id;
-    // popstate navigations pre-set lastHistoryId, so they dedupe here — the
-    // browser already sits on the right entry and pushing would truncate the
-    // forward stack.
     if (!historyReady() || id === lastHistoryId) return;
     lastHistoryId = id;
     cancelPendingHistoryPush();
@@ -294,28 +277,39 @@ export default function AssetViewer() {
         viewerDepth += 1;
         window.history.pushState({ ippViewer: true, ippDepth: viewerDepth }, '', `#${encodeURIComponent(id)}`);
       } catch {
-        // Rate-limited by the browser: losing one history entry degrades
-        // gracefully (Back skips this image); keep depth consistent.
         viewerDepth -= 1;
       }
     }, 400);
   });
 
-  // Immich v3 album listings carry no EXIF or original filename; fetch the
-  // full details once per asset when it is opened in the viewer.
-  const detailsRequested = new Set<string>();
-  createEffect(() => {
+  const loadedDetails = new Set<string>();
+  const detailId = createMemo(() => {
     const asset = current();
-    if (!asset?.id || asset.exifInfo || !showMetadata()) return;
-    if (detailsRequested.has(asset.id)) return;
-    detailsRequested.add(asset.id);
-    api
-      .getAsset(asset.id)
-      .then(mergeAssetDetails)
-      .catch(() => undefined);
+    return showMetadata() && !asset?.exifInfo ? asset?.id : undefined;
+  });
+  createEffect(() => {
+    const id = detailId();
+    if (!id || loadedDetails.has(id)) return;
+    const controller = new AbortController();
+    onCleanup(() => controller.abort());
+    void (demo ?? api).getAsset(id, controller.signal).then(detail => {
+      if (controller.signal.aborted || detail.id !== id) return;
+      loadedDetails.add(id);
+      mergeAssetDetails(detail);
+    }).catch(() => undefined);
   });
 
   onMount(() => {
+    if (demo) {
+      const previousFocus = document.activeElement;
+      viewerEl()?.focus({ preventScroll: true });
+      onCleanup(() => {
+        if (previousFocus instanceof HTMLElement && previousFocus.isConnected && viewerEl()?.contains(document.activeElement)) {
+          previousFocus.focus({ preventScroll: true });
+        }
+      });
+      return;
+    }
     window.addEventListener('keydown', handleKeydown);
     const onPopState = (event: PopStateEvent) => {
       const id = assetIdFromHash(window.location.hash);
@@ -323,9 +317,6 @@ export default function AssetViewer() {
         const assetList = list();
         const assetIndex = assetList.findIndex((asset) => asset.id === id);
         if (assetIndex >= 0) {
-          // Back/Forward landed on another image entry: navigate the viewer
-          // there and resync our depth from the entry's own state. A pending
-          // debounced push belongs to an image the user flicked past — drop it.
           cancelPendingHistoryPush();
           viewerDepth = (event.state as { ippDepth?: number } | null)?.ippDepth ?? 1;
           lastHistoryId = id;
@@ -363,7 +354,8 @@ export default function AssetViewer() {
   const footSubtitle = () => formatViewerFootSubtitle(current());
 
   return (
-    <div ref={setViewerEl} class="viewer" data-testid="asset-viewer" onClick={requestClose}>
+    <div ref={setViewerEl} class="viewer" data-testid="asset-viewer" onClick={requestClose}
+      tabIndex={demo ? -1 : undefined} onKeyDown={demo ? handleKeydown : undefined}>
       <div class="vw-top" onClick={(e) => e.stopPropagation()}>
         <button type="button" class="vw-btn" aria-label={t().viewer.close} onClick={requestClose}>
           <X size={22} />
@@ -404,10 +396,7 @@ export default function AssetViewer() {
                   aria-label={t().viewer.download}
                   onClick={(e) => {
                     e.stopPropagation();
-                    // fetch+blob instead of navigating to /original directly,
-                    // so hotlink protection (which blocks Sec-Fetch-Dest:
-                    // document) does not reject the download.
-                    void saveUrl(api.getOriginalUrl(assetId), current().originalFileName || assetId);
+                    void saveUrl((demo ?? api).getOriginalUrl(assetId), current().originalFileName || assetId);
                   }}
                 >
                   <Download size={22} />
@@ -513,7 +502,7 @@ export default function AssetViewer() {
 
       <Show when={showMetadata()}>
         <Show when={current().id} keyed>
-          {() => (
+          {(_assetId) => (
             <ExifSheet
               asset={current()}
               open={showInfo()}

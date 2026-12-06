@@ -1,3 +1,4 @@
+import { metaContent } from '~/utils/meta';
 import { DEFAULT_POSTHOG_HOST } from './constants';
 
 export interface PostHogConfig {
@@ -7,16 +8,10 @@ export interface PostHogConfig {
   autocapture: boolean;
 }
 
-function metaContent(name: string): string | undefined {
-  const content = document.querySelector(`meta[name="${name}"]`)?.getAttribute('content');
-  return content === null || content === undefined ? undefined : content;
-}
-
 function hasPostHogMetaTags(): boolean {
   return metaContent('ipp-posthog-enabled') !== undefined;
 }
 
-/** PostHog SDK options from proxy-injected meta tags (config.yaml). */
 export function readPostHogConfig(): PostHogConfig {
   if (!hasPostHogMetaTags()) {
     return {
@@ -35,7 +30,6 @@ export function readPostHogConfig(): PostHogConfig {
   };
 }
 
-/** True when the proxy injected active PostHog (enabled with api key). */
 export function isPostHogAllowed(): boolean {
   if (metaContent('ipp-posthog-enabled') !== 'true') {
     return false;

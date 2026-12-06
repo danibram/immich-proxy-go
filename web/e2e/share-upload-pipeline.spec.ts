@@ -10,23 +10,12 @@ import { isIntegrationE2E, seed } from './helpers/env';
 import { openShareByKey } from './helpers/share';
 import { getUploadFixture } from './helpers/uploadFixtures';
 
-// End-to-end coverage for the guest-upload pipeline: optimistic tiles,
-// hash-then-upload dedupe (zero bytes for files the album owner already
-// has), offline pause/resume, mixed formats, and — critically — a pin on
-// the checksum-probe technique the proxy's /upload-check endpoint relies on
-// (Immich's AssetUploadInterceptor short-circuiting duplicates before body
-// validation). If an Immich upgrade ever changes that contract, this spec
-// is designed to fail loudly.
-
 interface TestUploadFile {
   name: string;
   mimeType: string;
   buffer: Buffer;
 }
 
-// Decodable PNG with a random tail after IEND: unique checksum per call,
-// still thumbnails fine server-side. `padBytes` grows the file so the
-// duplicate-flow bytes-saved measurement is meaningful.
 function uniquePngFile(name: string, padBytes = 16): TestUploadFile {
   const fixture = getUploadFixture('long', 'png');
   return {
@@ -57,7 +46,6 @@ test.describe('Upload pipeline', () => {
     const shareKey = seed.overrideOnKey();
     test.skip(!shareKey, 'OVERRIDE_ON_SHARE_KEY required');
 
-    // Slow the uploads slightly so the optimistic phase is observable.
     await page.route('**/api/assets', async (route) => {
       if (route.request().method() !== 'POST') return route.fallback();
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -68,13 +56,10 @@ test.describe('Upload pipeline', () => {
     const files = [1, 2, 3, 4].map((i) => uniquePngFile(`happy-${i}.png`));
     await page.locator('input[type="file"]').setInputFiles(files);
 
-    // Optimistic grid: all four tiles appear immediately, before any upload
-    // could have completed, together with the aggregate bar.
     await expect(tiles(page)).toHaveCount(4, { timeout: 2_000 });
     await expect(page.getByTestId('upload-aggregate')).toBeVisible();
     expect(await tilesWithStatus(page, 'done').count()).toBe(0);
 
-    // Then everything completes and the batch summary reports it.
     await expect(page.getByText('Clear completed (4)')).toBeVisible({ timeout: 60_000 });
     await expect(tilesWithStatus(page, 'done')).toHaveCount(4);
     await expect(page.getByTestId('upload-summary')).toHaveText('4 uploaded');
@@ -87,11 +72,6 @@ test.describe('Upload pipeline', () => {
     const files = [1, 2, 3].map((i) => uniquePngFile(`dup-${i}.png`, 64 * 1024));
     const totalBytes = files.reduce((sum, f) => sum + f.buffer.byteLength, 0);
 
-    // Collect every browser-origin upload POST. Chromium exposes neither
-    // postDataBuffer nor sizes().requestBodySize for multipart XHR bodies
-    // (both report empty/0 — measured), but the Content-Length header it
-    // actually sent is available via allHeaders() and covers payload +
-    // multipart framing exactly.
     const uploadRequests: Request[] = [];
     page.on('request', (request) => {
       if (request.method() === 'POST' && /\/api\/assets$/.test(request.url())) {
@@ -107,24 +87,21 @@ test.describe('Upload pipeline', () => {
       return total;
     };
 
-    // Round 1: fresh files upload normally.
     await openUploadModal(page, shareKey);
     await page.locator('input[type="file"]').setInputFiles(files);
     await expect(page.getByText('Clear completed (3)')).toBeVisible({ timeout: 60_000 });
     expect(uploadRequests.length).toBe(3);
     const firstRoundBytes = await uploadedBytes();
-    expect(firstRoundBytes).toBeGreaterThan(totalBytes); // payload + multipart framing
+    expect(firstRoundBytes).toBeGreaterThan(totalBytes);
 
-    // Round 2: the same files again. The hash → upload-check path must mark
-    // them duplicates without a single upload POST leaving the browser.
     await page.getByText('Clear completed (3)').click();
     await page.locator('input[type="file"]').setInputFiles(files);
 
     await expect(tilesWithStatus(page, 'duplicate')).toHaveCount(3, { timeout: 10_000 });
     await expect(page.getByText('Already in album').first()).toBeVisible();
     await expect(page.getByTestId('upload-summary')).toHaveText('3 already in album');
-    expect(uploadRequests.length).toBe(3); // unchanged: zero POSTs in round 2
-    expect(await uploadedBytes()).toBe(firstRoundBytes); // zero bytes in round 2
+    expect(uploadRequests.length).toBe(3);
+    expect(await uploadedBytes()).toBe(firstRoundBytes);
 
     const savings = `re-selecting 3 files (${totalBytes} payload bytes) caused 0 upload POSTs and 0 bytes on the wire (round 1: 3 POSTs, ${firstRoundBytes} bytes incl. multipart framing)`;
     test.info().annotations.push({ type: 'dedupe-savings', description: savings });
@@ -138,12 +115,10 @@ test.describe('Upload pipeline', () => {
     const shareKey = seed.overrideOnKey();
     test.skip(!shareKey, 'OVERRIDE_ON_SHARE_KEY required');
 
-    // Short retry delays so the offline parking happens quickly.
     await page.addInitScript(() => {
       window.localStorage.setItem('ipp:upload-retry-delays-ms', '300,300');
     });
 
-    // Hold the first two upload POSTs so we can cut the network mid-flight.
     const held: Array<() => void> = [];
     let heldCount = 0;
     await page.route('**/api/assets', async (route) => {
@@ -165,16 +140,13 @@ test.describe('Upload pipeline', () => {
       .poll(() => heldCount, { message: 'both uploads should be in flight' })
       .toBe(2);
 
-    // Wifi drops: banner appears, held requests die, but nothing is marked
-    // failed — the files park and wait.
     await context.setOffline(true);
     await expect(page.getByTestId('upload-offline')).toBeVisible({ timeout: 5_000 });
     for (const release of held) release();
-    await page.waitForTimeout(1_500); // let the aborts and (offline) retries settle
+    await page.waitForTimeout(1_500);
     await expect(tilesWithStatus(page, 'failed')).toHaveCount(0);
     await expect(page.getByTestId('upload-retry-failed')).toHaveCount(0);
 
-    // Wifi returns: the queue resumes on its own and finishes the batch.
     await context.setOffline(false);
     await expect(page.getByTestId('upload-offline')).toHaveCount(0);
     await expect(page.getByText('Clear completed (2)')).toBeVisible({ timeout: 60_000 });
@@ -205,8 +177,6 @@ test.describe('Upload pipeline', () => {
     await page.locator('input[type="file"]').setInputFiles([png, jpg, heic]);
 
     await expect(tiles(page)).toHaveCount(3, { timeout: 2_000 });
-    // Chromium cannot decode HEIC: that tile must feature-detect its way to
-    // the placeholder. The PNG/JPEG tiles render real previews.
     await expect(
       page.locator('[data-name="mixed.heic"] [data-testid="upload-tile-fallback"]')
     ).toBeVisible({ timeout: 10_000 });
@@ -214,8 +184,6 @@ test.describe('Upload pipeline', () => {
       page.locator('[data-name="mixed.png"] img.up-tile-thumb')
     ).toBeVisible();
 
-    // All three still upload fine — previewability has nothing to do with
-    // uploadability.
     await expect(page.getByText('Clear completed (3)')).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('upload-summary')).toHaveText('3 uploaded');
   });
@@ -231,8 +199,6 @@ test.describe('Upload pipeline', () => {
     const checksum = sha1Hex(file.buffer);
     const album = await fetchSharedAlbumContext(request, route);
 
-    // 1. Unknown checksum: exists=false, and — the probe contract — probing
-    //    must not create anything server-side.
     let response = await request.post(shareApiPath(route, '/upload-check'), {
       data: { files: [{ name: file.name, checksum }] },
     });
@@ -246,9 +212,6 @@ test.describe('Upload pipeline', () => {
       album.assetCount
     );
 
-    // 2. Upload the file for real, then the same checksum must report
-    //    exists=true with the uploaded asset's id (the interceptor
-    //    short-circuit — this is what the whole dedupe path stands on).
     const uploaded = await uploadAssetThroughShare(request, route, {
       filename: file.name,
       mimeType: file.mimeType,
@@ -262,8 +225,6 @@ test.describe('Upload pipeline', () => {
     expect(body.results[0].exists).toBe(true);
     expect(body.results[0].assetId).toBe(uploaded.id);
 
-    // 3. Input validation: malformed checksums and oversized lists never
-    //    reach Immich.
     response = await request.post(shareApiPath(route, '/upload-check'), {
       data: { files: [{ name: 'x.png', checksum: 'not-a-sha1' }] },
     });

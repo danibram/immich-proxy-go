@@ -37,6 +37,8 @@ Password-protected shares require authentication via:
 | GET | `/download/jobs/{jobId}/file` | Download completed ZIP |
 | POST | `/assets` | Upload file |
 | POST | `/upload-check` | Pre-upload checksum dedupe check |
+| POST | `/upload` | Send one chunk of a chunked upload (Content-Range) |
+| DELETE | `/upload/{uploadId}` | Abort a chunked upload, drop its chunks |
 | GET | `{share}/raw` | Single image / album cover as raw bytes (embeddable, used as OG unfurl image) |
 
 Removed in this version:
@@ -78,6 +80,10 @@ the Immich link's flags with its own config: `allowDownload`, `showMetadata`,
 `downloadQuality`, `zoomQuality`), album metadata, and the full asset list
 with per-asset aspect ratios that drive the virtual timeline layout. Called
 once on page load and re-fetched after uploads complete.
+
+The gallery checks the same URL with `?accessOnly=1` in the background. Rust
+validates the current credentials with Immich and returns only `id` and
+`expiresAt`.
 
 **Response**: `200 OK`
 ```json
@@ -197,9 +203,7 @@ guard). Password and expiry rules still apply.
   here.
 
 **Caching**: follows the thumbnail cache policy (`share_media_cache_ttl` /
-`protected_media_cache_ttl`). For the cover resolution of a PASSWORD-LESS
-share with no TTL configured, the historical og-cover default of
-`public, max-age=3600` applies so unfurl services and CDNs can cache it.
+`protected_media_cache_ttl`). The proxy uses `no-store` for covers when both TTLs are zero.
 Password-protected shares are never publicly cacheable.
 
 ---
@@ -287,6 +291,10 @@ Content-Type: application/json
 ```
 GET /share/{key}/api/download/jobs/{jobId}
 ```
+
+In Rust, both job endpoints check the current link, permission to download
+and membership of every selected asset. Removing a photo from the album
+prevents retrieval of a ZIP that already contains it.
 
 **Response**: `200 OK`
 ```json
@@ -376,6 +384,78 @@ Lets the client skip sending bytes for files already in the album (the web
 client hashes in a Web Worker and calls this once per batch; up to 500 items).
 Fails open: on upstream trouble every file reports `exists: false`.
 Implementation notes: `docs/specs/immich-api.md`.
+
+### Chunked Upload
+
+A CDN caps request bodies (Cloudflare free: 100 MB at the edge), so a large
+video never reaches the origin in one POST. The client splits it and sends each
+piece to one endpoint tagged with a `Content-Range`; the proxy spools the
+pieces, and the piece that completes the file makes the proxy stream the
+reassembled file to Immich as one ordinary multipart upload — same dedupe, same
+album association, same response shape as `POST /assets`. Requires `allowUpload`
+on the Immich link and `security.chunked_upload_enabled` on the proxy (and a
+spool that opened); with either off, `/upload` answers `404` and the client
+falls back to single-shot.
+
+The web app learns the active limits from meta tags the proxy injects into
+index.html: `ipp-upload-chunk-size`, `ipp-upload-chunked-max` (`0` = chunking
+off or spool unavailable) and `ipp-upload-single-max`, all in bytes.
+
+```
+POST /share/{key}/api/upload
+X-Upload-Id: <opaque token, [A-Za-z0-9_-]{8,64}>
+Content-Range: bytes {start}-{end}/{total}
+Content-Type: application/octet-stream
+<raw chunk bytes>
+```
+
+The chunk at offset 0 (`start == 0`) creates the session and MUST also declare
+the file with these headers, validated before any byte is spooled:
+
+```
+X-Upload-Filename: clip.mp4          (reduced to a bare filename)
+X-Upload-Content-Type: video/mp4     (image/* or video/*; parsed, no parameters)
+X-Upload-Created-At: 2026-08-22T10:00:00Z
+X-Upload-Modified-At: 2026-08-22T10:00:00Z
+X-Upload-Checksum: <sha1 hex|base64> (optional; SHA-1 of the whole file)
+```
+
+The session is keyed by `{shareKey, uploadId}`: a request for the same
+`uploadId` under a different share key gets a fresh/foreign `404`, never
+cross-share access. `start` must align to `ipp-upload-chunk-size`, `end - start
++ 1` must equal the chunk's expected length (`chunkSize`, or the remainder for
+the last chunk) and the request body length, and `total` must not exceed
+`max_chunked_upload_size`. Re-sending a chunk overwrites it, so resending after
+an ambiguous failure is safe.
+
+**Response**:
+- `204 No Content` for a chunk that does not yet complete the file.
+- Immich's upload response for the chunk that completes it: the proxy verifies
+  every chunk is present at its declared size, re-checks the SHA-1 when one was
+  declared, forwards the file to Immich and relays its status and body verbatim
+  (`201 created`, or `200 {"status": "duplicate"}`). The spool is dropped on
+  every terminal outcome, success or failure.
+
+```
+DELETE /share/{key}/api/upload/{uploadId}
+```
+
+**Response**: `204 No Content`. Best-effort abort, idempotent. Uploads idle past
+`security.upload_session_ttl` are collected anyway.
+
+**Errors**:
+- `400 Bad Request`: Malformed `X-Upload-Id`, `Content-Range`, misaligned chunk,
+  or a body that does not match the declared length
+- `403 Forbidden`: Upload not allowed for this share
+- `404 Not Found`: Chunked uploads unavailable, or a follow-on chunk for an
+  unknown session (or one belonging to another share key)
+- `409 Conflict`: The chunk is already being written, or the `uploadId` is in
+  use with a different declared size
+- `413 Request Entity Too Large`: Declared size over `max_chunked_upload_size`
+- `415 Unsupported Media Type`: Content type is not an image or video
+- `422 Unprocessable Entity`: Reassembled file does not match the declared checksum
+- `429 Too Many Requests`: `max_upload_sessions` (or the per-share cap) reached,
+  or the spool budget is full
 
 ---
 

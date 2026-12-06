@@ -28,6 +28,9 @@ security:
   rate_limit: 100
   password_rate_limit: 5
   max_upload_size: 100
+  chunked_upload_enabled: true
+  upload_chunk_size: 50          # MB per chunk; must stay under the CDN body cap
+  max_chunked_upload_size: 2048  # MB, largest chunked file
   allowed_origins: ["https://photos.example.com"]
   enable_hsts: false
   cookie_secret: ""
@@ -90,6 +93,33 @@ Proxy config does not include a global `allow_upload` switch; `security.max_uplo
 | `security.trust_proxy_headers` | bool | `false` | `IPP_SECURITY_TRUST_PROXY_HEADERS` | Trust X-Forwarded-* headers (only behind trusted reverse proxy) |
 | `security.force_secure_cookies` | bool | `false` | `IPP_SECURITY_FORCE_SECURE_COOKIES` | Always mark auth cookies as `Secure` |
 | `security.max_concurrent_download_jobs` | int | `5` | `IPP_SECURITY_MAX_CONCURRENT_DOWNLOAD_JOBS` | Max concurrent ZIP download jobs (`0` disables cap) |
+| `security.chunked_upload_enabled` | bool | `true` | `IPP_SECURITY_CHUNKED_UPLOAD_ENABLED` | Accept chunked uploads (see below) |
+| `security.upload_chunk_size` | int | `50` | `IPP_SECURITY_UPLOAD_CHUNK_SIZE` | Chunk size in MB; must stay under the smallest body cap on the path (max 95) |
+| `security.max_chunked_upload_size` | int | `2048` | `IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE` | Largest file (MB) a chunked upload may declare |
+| `security.upload_spool_dir` | string | `""` | `IPP_SECURITY_UPLOAD_SPOOL_DIR` | Temporary upload directory, default `<temp dir>/ipp-upload-spool`. On startup the proxy removes recognized sessions. Unrelated files prevent it from opening the spool |
+| `security.max_upload_sessions` | int | `20` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS` | Live chunked sessions across all shares |
+| `security.max_upload_sessions_per_share` | int | `0` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS_PER_SHARE` | Live chunked sessions for one share (`0` derives a fair fraction of the instance cap) |
+| `security.upload_session_ttl` | duration | `2h` | `IPP_SECURITY_UPLOAD_SESSION_TTL` | Idle lifetime of a chunked session before its chunks are deleted |
+
+### Chunked uploads
+
+A CDN in front of the proxy caps request bodies: Cloudflare's free plan
+rejects anything over 100 MB at the edge, so a video POSTed in one piece
+never reaches the origin. With `chunked_upload_enabled`, the web client POSTs
+each piece of the file (`upload_chunk_size`) to one endpoint tagged with a
+`Content-Range`, and the proxy streams the reassembled file to Immich as one
+ordinary upload on the piece that completes it. Endpoints and flow:
+`docs/specs/api.md`.
+
+Worst-case spool disk use is `max_upload_sessions × max_chunked_upload_size`
+(40 GB with the defaults). The proxy holds committed chunk bytes against that
+budget and rejects a chunk that would exceed it. Lower either value on a small
+disk; `max_chunked_upload_size` is itself capped at 16384 MB so the worst case
+stays bounded. `max_upload_sessions_per_share` keeps one share from claiming
+the whole pool. The proxy advertises the active limits to the SPA as
+`ipp-upload-*` meta tags from the resolved spool state, not the config flag:
+if the spool cannot open it advertises `ipp-upload-chunked-max: 0` and the
+client sends every file in one request, capped by `max_upload_size`.
 
 ## Environment Variables
 

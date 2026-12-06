@@ -1,6 +1,8 @@
 # Immich Public Proxy
 
-A secure, high-performance proxy server for sharing Immich albums publicly with a modern web interface.
+Immich Public Proxy serves shared albums through a Rust backend and a SolidJS web gallery. Visitors connect to the proxy. The proxy uses each shared link to request content from your private Immich server.
+
+[Visit the project homepage and try the interactive demo](https://danibram.github.io/immich-proxy-go/).
 
 ## URL Formats
 
@@ -89,17 +91,14 @@ services:
       - "3000:3000"
 ```
 
-### Manual Build
+### Build from source
+
+From the repository root, use Rust 1.91 or later and Node.js 22.
 
 ```bash
-# Build frontend
-cd web && npm install && npm run build
-
-# Build backend
-cd proxy && go build -o ../bin/immich-proxy ./cmd/server
-
-# Run
-./bin/immich-proxy --web-dir ./web/dist --config ./config.yaml
+(cd web && npm ci && npm run build)
+cargo build --manifest-path proxy-rs/Cargo.toml --release --locked
+./proxy-rs/target/release/immich-public-proxy --web-dir ./web/dist --config ./config.yaml
 ```
 
 ## Configuration
@@ -125,7 +124,10 @@ options:
 security:
   rate_limit: 1000             # Requests per minute per IP
   password_rate_limit: 5       # Password attempts per minute
-  max_upload_size: 100         # Max upload size in MB
+  max_upload_size: 100         # Max size in MB for a single-request upload
+  chunked_upload_enabled: true # Split larger files into chunks (see docs/specs/config.md)
+  upload_chunk_size: 50        # MB per chunk; stay under the CDN body cap (Cloudflare free: 100 MB)
+  max_chunked_upload_size: 2048 # MB, largest chunked file
   allowed_origins:             # CORS allowed origins
     - "https://photos.example.com"
   enable_hsts: false           # Enable HSTS header
@@ -168,44 +170,24 @@ PostHog is configured in `config.yaml` only (see `analytics.posthog` in the exam
 
 ## Development
 
-```bash
-# Using just (recommended)
-just dev
-
-# Or manually:
-cd web && npm run dev          # Frontend dev server
-cd proxy && go run ./cmd/server --web-dir ../web/dist
-```
+Run `just install` once. In separate terminals, start `just dev-proxy` to serve the Rust backend on port 3000 and `just dev-web` for the Vite development server on port 5173. Open an album at `http://localhost:5173/s/<slug>`.
 
 ## Testing
 
-```bash
-# All tests
-just test
+From the repository root:
 
-# Backend only
-cd proxy && go test ./... -v
-
-# Frontend only
-cd web && npm test
-
-# E2E smoke tests (Vite preview, no Immich)
-cd web && npm run test:e2e
-
-# Full integration E2E (Immich + proxy + Caddy/Traefik in Docker Compose)
-just test-e2e-compose --proxy caddy
-
-# Integration + Playwright (gallery, video, lazy load, proxy options)
+```sh
+just test                  # Rust unit tests, HTTP contract and web unit tests
+just lint                  # Clippy and TypeScript
+just test-e2e              # Browser tests with Vite
 just test-e2e-compose --proxy caddy --with-playwright
-
-# Faster Playwright iteration (single config case)
-just test-e2e-compose --proxy caddy --with-playwright --no-config-cases
 ```
 
-See [E2E stack docs](e2e/README.md) for details and Traefik mode.
+The HTTP contract uses local Immich v2 and v3 fixtures. The Compose suite runs a real Immich instance behind Caddy or Traefik. [HTTP contract](e2e/contract/README.md) · [Compose E2E](e2e/README.md)
 
 ## Documentation
 
+- [Domain architecture and diagrams](docs/architecture.md)
 - [API Specification](docs/specs/api.md)
 - [Configuration Reference](docs/specs/config.md)
 - [Deployment Guide](docs/specs/deployment.md)
@@ -213,18 +195,13 @@ See [E2E stack docs](e2e/README.md) for details and Traefik mode.
 - [Design System](docs/design-system.md)
 - [Architecture Decisions](docs/adrs/README.md)
 
-## Tech Stack
+## Architecture
 
-**Backend (Go)**
-- Chi router
-- Zap structured logging
-- Viper configuration
+- `proxy-rs/` owns the HTTP API, share permissions, Immich requests, media streaming, ZIP jobs and upload storage. It uses Axum on Tokio and a shared reqwest client.
+- `web/` owns the gallery, viewer, upload controls and background access checks. Vite builds the SolidJS and TypeScript sources into static files that the proxy serves.
+- Immich stores the library and grants access through shared links. Both URL formats reach the same Rust handlers.
 
-**Frontend (SolidJS)**
-- SolidJS + TypeScript
-- Tailwind CSS with glassmorphism design
-- Custom pastel color palette
-- Vite
+[Backend module map](proxy-rs/CONTRACT.md) · [Backend decision and migration history](docs/adrs/013-rust-backend.md)
 
 ## Security
 

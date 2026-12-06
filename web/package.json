@@ -1,6 +1,6 @@
 {
   "name": "immich-proxy-go-web",
-  "version": "1.16.0",
+  "version": "1.21.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,7 @@
     "build": "vite build",
     "build:watch": "vite build --watch",
     "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
     "test": "vitest",
     "test:ui": "vitest --ui",
     "test:coverage": "vitest --coverage",
@@ -19,8 +20,9 @@
     "@fontsource/geist-sans": "^5.2.5",
     "@noble/hashes": "^1.8.0",
     "@solidjs/router": "^0.14.0",
+    "fflate": "^0.8.3",
     "lucide-solid": "^0.460.0",
-    "posthog-js": "^1.376.4",
+    "posthog-js": "^1.456.2",
     "solid-js": "^1.8.0",
     "thumbhash": "^0.1.1"
   },

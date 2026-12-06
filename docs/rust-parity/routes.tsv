@@ -1,0 +1,42 @@
+method	path	go	rust	go_test	method_v2_v3	head_v2_v3	options_v2_v3	cors_v2_v3
+GET	/healthcheck	HealthCheck	server::route	router only	2/2	2/2	2/2	2/2
+GET	/share	redirect	server::route	router only	2/2	2/2	2/2	2/2
+GET	/share/	redirect	server::route	router only	2/2	2/2	2/2	2/2
+GET	/s	redirect	server::route	router only	2/2	2/2	2/2	2/2
+GET	/s/	redirect	server::route	router only	2/2	2/2	2/2	2/2
+GET	/assets/*	ServeHTTP	static_files::asset	TestStaticHandlerDisablesCacheWhenTTLIsZero	2/2	2/2	2/2	2/2
+GET	/favicon.ico	ServeHTTP	static_files::asset	TestStaticHandlerDisablesCacheWhenTTLIsZero	2/2	2/2	2/2	2/2
+GET	/favicon.svg	ServeHTTP	static_files::asset	TestStaticHandlerDisablesCacheWhenTTLIsZero	2/2	2/2	2/2	2/2
+GET	/	ServeIndex	static_files::index	TestInjectUploadLimits	2/2	2/2	2/2	2/2
+GET	/share/{key}/api/shared-links/me	GetSharedLink	read::shared	TestGetSharedLink_Success	2/2	2/2	2/2	2/2
+GET	/s/{slug}/api/shared-links/me	GetSharedLink	read::shared	TestGetSharedLink_Success	2/2	2/2	2/2	2/2
+GET	/share/{key}/api/assets/{assetID}	GetAssetInfo	read::asset	TestGetAssetInfo_SanitizesMetadata	2/2	2/2	2/2	2/2
+GET	/s/{slug}/api/assets/{assetID}	GetAssetInfo	read::asset	TestGetAssetInfo_SanitizesMetadata	2/2	2/2	2/2	2/2
+GET	/share/{key}/api/assets/{assetID}/original	GetOriginal	media::original	TestGetOriginal_Success	2/2	2/2	2/2	2/2
+GET	/s/{slug}/api/assets/{assetID}/original	GetOriginal	media::original	TestGetOriginal_Success	2/2	2/2	2/2	2/2
+GET	/share/{key}/api/assets/{assetID}/video/playback	GetVideo	media::video	TestGetVideo_ForwardsRangeAndPassesThrough206	2/2	2/2	2/2	2/2
+GET	/s/{slug}/api/assets/{assetID}/video/playback	GetVideo	media::video	TestGetVideo_ForwardsRangeAndPassesThrough206	2/2	2/2	2/2	2/2
+POST	/share/{key}/api/assets/download	DownloadAssets	download::create	TestProcessDownloadJobRetriesTransientAssetFailure	2/2	2/2	2/2	2/2
+POST	/s/{slug}/api/assets/download	DownloadAssets	download::create	TestProcessDownloadJobRetriesTransientAssetFailure	2/2	2/2	2/2	2/2
+GET	/share/{key}/api/download/jobs/{jobID}	GetDownloadJobStatus	download::status	TestDownloadJob_CrossShareAccessDenied	2/2	2/2	2/2	2/2
+GET	/s/{slug}/api/download/jobs/{jobID}	GetDownloadJobStatus	download::status	TestDownloadJob_CrossShareAccessDenied	2/2	2/2	2/2	2/2
+GET	/share/{key}/api/download/jobs/{jobID}/file	DownloadJobFile	download::file	TestProcessDownloadJobFailsAtomicallyWhenAnyAssetFails	2/2	2/2	2/2	2/2
+GET	/s/{slug}/api/download/jobs/{jobID}/file	DownloadJobFile	download::file	TestProcessDownloadJobFailsAtomicallyWhenAnyAssetFails	2/2	2/2	2/2	2/2
+POST	/share/{key}/api/assets	UploadAsset	upload::direct	TestUploadAlbumAddPerformedOnImmichV2	2/2	2/2	2/2	2/2
+POST	/s/{slug}/api/assets	UploadAsset	upload::direct	TestUploadAlbumAddPerformedOnImmichV2	2/2	2/2	2/2	2/2
+POST	/share/{key}/api/upload-check	UploadCheck	upload::check	TestUploadCheckMarksExistingAndMissing	2/2	2/2	2/2	2/2
+POST	/s/{slug}/api/upload-check	UploadCheck	upload::check	TestUploadCheckMarksExistingAndMissing	2/2	2/2	2/2	2/2
+POST	/share/{key}/api/upload	UploadChunk	upload::chunk	TestChunkedUploadLifecycle	2/2	2/2	2/2	2/2
+POST	/s/{slug}/api/upload	UploadChunk	upload::chunk	TestChunkedUploadLifecycle	2/2	2/2	2/2	2/2
+DELETE	/share/{key}/api/upload/{uploadID}	AbortUpload	upload::abort	TestChunkedUploadAbortDestroysSpool	2/2	2/2	2/2	2/2
+DELETE	/s/{slug}/api/upload/{uploadID}	AbortUpload	upload::abort	TestChunkedUploadAbortDestroysSpool	2/2	2/2	2/2	2/2
+POST	/share/{key}/api/shared-links/me/password	ValidatePassword	read::password	TestValidatePassword_Correct	2/2	2/2	2/2	2/2
+POST	/s/{slug}/api/shared-links/me/password	ValidatePassword	read::password	TestValidatePassword_Correct	2/2	2/2	2/2	2/2
+GET	/share/{key}/api/assets/{assetID}/thumbnail.{ext}	GetThumbnailExt	media::thumbnail	TestGetThumbnailExt_ExtensionIsAdvisory	2/2	2/2	2/2	2/2
+GET	/s/{slug}/api/assets/{assetID}/thumbnail.{ext}	GetThumbnailExt	media::thumbnail	TestGetThumbnailExt_ExtensionIsAdvisory	2/2	2/2	2/2	2/2
+GET	/share/{key}/raw	ServeSingleImage	media::raw	TestServeSingleImage_AlbumCover	2/2	2/2	2/2	2/2
+GET	/s/{slug}/raw	ServeSingleImage	media::raw	TestServeSingleImage_AlbumCover	2/2	2/2	2/2	2/2
+GET	/share/{key}/*	serveShareIndex	og::head	TestShareIndexHead_PublicShareEmitsOpenGraph	2/2	2/2	2/2	2/2
+GET	/s/{slug}/*	serveShareIndex	og::head	TestShareIndexHead_PublicShareEmitsOpenGraph	2/2	2/2	2/2	2/2
+GET	/share/{key}/	serveShareIndex	og::head	TestShareIndexHead_PublicShareEmitsOpenGraph	2/2	2/2	2/2	2/2
+GET	/s/{slug}/	serveShareIndex	og::head	TestShareIndexHead_PublicShareEmitsOpenGraph	2/2	2/2	2/2	2/2

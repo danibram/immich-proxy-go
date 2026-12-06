@@ -17,6 +17,9 @@ This E2E setup brings up:
   - a **password-protected** album/slug (`E2E_SHARE_PASSWORD`, default `e2e-secret-password`)
   - a **second password-protected** album B (`E2E_SHARE_PASSWORD_B`, default `another-e2e-password`) for cross-share isolation
 - Shell assertion job (HTTP contract + proxy option matrix + **share security matrix**)
+- **Chunked-upload case**: a second Caddy site (`caddy-chunked`, port 8082) with a
+  2 MB request-body cap standing in for Cloudflare's edge limit, plus a shell
+  job that proves a big file fails as one POST but succeeds chunked
 - Optional **Playwright** browser tests (gallery, viewer, video, lazy loading, proxy/link UI gates, password security)
 
 ## Prerequisites
@@ -55,7 +58,32 @@ Other modes:
 ./e2e/run.sh --proxy traefik --with-playwright
 ./e2e/run.sh --proxy both
 ./e2e/run.sh --proxy caddy --keep-up --with-playwright --no-config-cases
+
+# Just the chunked-upload case (fastest path to it): one scenario seeds, then
+# the chunked case runs. --no-chunked-upload skips it in any run.
+./e2e/run.sh --proxy caddy --no-config-cases
 ```
+
+## Chunked upload
+
+The chunked-upload case runs automatically under `--proxy caddy` (or `both`),
+after the scenarios, unless `--no-chunked-upload` is passed. It:
+
+1. Recreates the proxy with a 1 MB chunk size
+   (`IPP_SECURITY_UPLOAD_CHUNK_SIZE=1`) and brings up `caddy-chunked`, a Caddy
+   site with `request_body { max_size 2MB }` (the Cloudflare-cap stand-in).
+2. Runs `e2e/scripts/assert-chunked-upload.sh` (service `chunked-tester`)
+   against the upload-enabled override-on share. It generates a PNG larger than
+   2 MB, then asserts:
+   - a single `POST /assets` of the whole file is rejected with **413** by the
+     body cap (the condition the feature exists for);
+   - the same file uploaded chunked (each piece ≤ 1 MB) is **accepted**, with
+     every chunk body under the cap;
+   - the stored original, fetched back through the share, has the **same SHA-1**
+     as the fixture (it landed byte-for-byte with the declared checksum).
+
+The fixture is a few MB with a 1 MB chunk size, so the file needs several
+chunks without a large download.
 
 ## Playwright Coverage
 
@@ -76,7 +104,7 @@ When `--with-playwright` is set:
 
 On the **config matrix**, the full gallery suite runs only for `downloads-on-metadata-on`. Other matrix scenarios run `share-proxy-options.spec.ts` only (faster, still validates global gates). Password security Playwright runs on every `--with-playwright` invocation.
 
-**CI:** Go + unit tests on every push/PR. Full e2e is opt-in locally: `./e2e/run.sh --proxy caddy --no-config-cases --playwright-security-only`.
+**CI:** Rust, HTTP contract and frontend checks on main and pull requests. Full e2e is opt-in locally: `./e2e/run.sh --proxy caddy --no-config-cases --playwright-security-only`.
 
 **Note:** Password API routes (`/api/shared-links/me`) are the authoritative gate. The shell security matrix checks cold thumbnail access **before** any unlock. Playwright runs after that matrix (which ends with an authorized thumbnail fetch), so Immich may already serve the same asset URL without a password; UI/API password tests remain in Playwright, thumbnail cold-path in shell only.
 
@@ -127,3 +155,7 @@ Demo URLs:
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `E2E_IMAGE_COUNT` | `24` | Number of fake photos to generate/upload |
+
+## Performance comparisons
+
+With the private stack running, pass its network, absolute seed file and candidate image to `scripts/perf/gallery.sh` or `scripts/perf/overhead.sh`. Both accept an optional fourth argument for the baseline image and default to the published Rust v1.20.0. Both benchmarks use the large album from `e2e/scripts/seed-large-album.sh`.

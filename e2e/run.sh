@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+source "$(dirname "${BASH_SOURCE[0]}")/scripts/lib.sh"
+
 COMPOSE_FILE="${COMPOSE_FILE:-e2e/docker-compose.e2e.yml}"
 PROXY_MODE="caddy"
 KEEP_UP="false"
@@ -8,10 +10,11 @@ SKIP_BUILD="false"
 WITH_PLAYWRIGHT="false"
 PLAYWRIGHT_SECURITY_ONLY="false"
 RUN_CONFIG_CASES="true"
+RUN_CHUNKED_UPLOAD="true"
 
 usage() {
   cat <<'EOF'
-Usage: e2e/run.sh [--proxy caddy|traefik|both] [--keep-up] [--skip-build] [--with-playwright] [--no-config-cases]
+Usage: e2e/run.sh [--proxy caddy|traefik|both] [--keep-up] [--skip-build] [--with-playwright] [--no-config-cases] [--no-chunked-upload]
 
 Options:
   --proxy      Which reverse proxy scenario to validate (default: caddy)
@@ -20,6 +23,7 @@ Options:
   --with-playwright Run Playwright security check against the reverse-proxied share URL
   --playwright-security-only Run only share security Playwright specs (no gallery suite)
   --no-config-cases Run only one scenario using current defaults (skip config matrix)
+  --no-chunked-upload Skip the chunked-upload case (body-cap + multi-chunk)
 EOF
 }
 
@@ -50,6 +54,10 @@ while [[ $# -gt 0 ]]; do
       RUN_CONFIG_CASES="false"
       shift
       ;;
+    --no-chunked-upload)
+      RUN_CHUNKED_UPLOAD="false"
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -70,11 +78,13 @@ case "${PROXY_MODE}" in
     ;;
 esac
 
+seed_dir="${IPP_E2E_RUNTIME:-$PWD/e2e/runtime}"
+seed_file="$seed_dir/seed.env"
 compose=(docker compose -f "${COMPOSE_FILE}")
 
 cleanup() {
   if [[ "${KEEP_UP}" != "true" ]]; then
-    "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+    "${compose[@]}" --profile "*" down -v --remove-orphans >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -86,13 +96,13 @@ declare -a services=(redis database immich-server proxy)
 if [[ "${PROXY_MODE}" == "caddy" || "${PROXY_MODE}" == "both" ]]; then
   profiles+=(--profile caddy)
   services+=(caddy)
-  test_targets+=("caddy|http://caddy|http://localhost:8080")
+  test_targets+=("caddy|http://caddy|http://localhost:${IPP_E2E_CADDY_PORT:-8080}")
 fi
 
 if [[ "${PROXY_MODE}" == "traefik" || "${PROXY_MODE}" == "both" ]]; then
   profiles+=(--profile traefik)
   services+=(traefik)
-  test_targets+=("traefik|http://traefik|http://localhost:8081")
+  test_targets+=("traefik|http://traefik|http://localhost:${IPP_E2E_TRAEFIK_PORT:-8081}")
 fi
 
 run_scenario() {
@@ -105,7 +115,7 @@ run_scenario() {
 
   echo "[e2e] Cleaning previous stack state (${scenario_name})"
   IPP_OPTIONS_ALLOW_DOWNLOAD="${allow_download}" IPP_OPTIONS_SHOW_METADATA="${show_metadata}" \
-    "${compose[@]}" "${profiles[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+    "${compose[@]}" --profile "*" down -v --remove-orphans >/dev/null 2>&1 || true
 
   echo "[e2e] Starting stack (${PROXY_MODE}) - scenario: ${scenario_name} (allow_download=${allow_download}, show_metadata=${show_metadata})"
   if [[ "${SKIP_BUILD}" == "true" ]]; then
@@ -120,13 +130,16 @@ run_scenario() {
   IPP_OPTIONS_ALLOW_DOWNLOAD="${allow_download}" IPP_OPTIONS_SHOW_METADATA="${show_metadata}" \
     "${compose[@]}" "${profiles[@]}" run --rm --no-deps seed
 
-  if [[ ! -f "e2e/runtime/seed.env" ]]; then
-    echo "[e2e][error] Missing e2e/runtime/seed.env after seed step" >&2
+  if [[ "${IPP_E2E_LARGE:-false}" == "true" && "${WITH_PLAYWRIGHT}" == "true" && "${run_playwright}" == "true" ]]; then
+    "${compose[@]}" "${profiles[@]}" run --rm --no-deps --entrypoint /bin/bash seed /scripts/seed-large-album.sh
+  fi
+
+  if [[ ! -f "$seed_file" ]]; then
+    echo "[e2e][error] Missing $seed_file after seed step" >&2
     exit 1
   fi
 
-  # shellcheck disable=SC1091
-  source e2e/runtime/seed.env
+  load_seed_file "$seed_file"
 
   for target in "${test_targets[@]}"; do
     IFS='|' read -r proxy_name base_url host_url <<<"${target}"
@@ -149,6 +162,9 @@ run_scenario() {
         echo "[e2e] Running Playwright share-security specs via ${proxy_name} (${host_url}) - ${scenario_name}"
       elif [[ "${run_playwright}" == "true" ]]; then
         playwright_specs=(
+          e2e/home-demo.spec.ts
+          e2e/share.spec.ts
+          e2e/share-header-experience.spec.ts
           e2e/share-gallery.spec.ts
           e2e/share-viewer-experience.spec.ts
           e2e/share-proxy-options.spec.ts
@@ -162,6 +178,9 @@ run_scenario() {
           e2e/public-share-security.spec.ts
           e2e/share-password-security.spec.ts
         )
+        if [[ "${IPP_E2E_LARGE:-false}" == "true" ]]; then
+          playwright_specs+=(e2e/share-virtual-window.spec.ts)
+        fi
         echo "[e2e] Running full Playwright UI suite via ${proxy_name} (${host_url}) - ${scenario_name}"
       else
         playwright_specs=(
@@ -173,8 +192,7 @@ run_scenario() {
       (
         cd web
         set -a
-        # shellcheck disable=SC1091
-        source "${PWD}/../e2e/runtime/seed.env"
+        load_seed_file "${seed_file}"
         export E2E_EXTERNAL_BASE_URL="${host_url}"
         export E2E_SCENARIO="${scenario_name}"
         set +a
@@ -189,6 +207,19 @@ run_scenario() {
   echo "[e2e] Override-off share key: ${OVERRIDE_OFF_SHARE_KEY:-n/a}"
 }
 
+run_chunked_upload_case() {
+  echo "[e2e] Chunked-upload case: recreating the proxy with a 1 MB chunk size"
+  IPP_OPTIONS_ALLOW_DOWNLOAD="true" \
+    IPP_SECURITY_HOTLINK_PROTECTION="false" \
+    IPP_SECURITY_CHUNKED_UPLOAD_ENABLED="true" \
+    IPP_SECURITY_UPLOAD_CHUNK_SIZE="1" \
+    IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE="64" \
+    "${compose[@]}" "${profiles[@]}" --profile chunked up -d --force-recreate proxy caddy-chunked
+
+  echo "[e2e] Uploading a multi-chunk file through caddy-chunked (2 MB body cap)"
+  "${compose[@]}" "${profiles[@]}" --profile chunked run --rm --no-deps chunked-tester
+}
+
 if [[ "${RUN_CONFIG_CASES}" == "true" ]]; then
   run_scenario "downloads-on-metadata-on" "true" "true" "200" "true" "true"
   run_scenario "downloads-off-metadata-on" "false" "true" "403" "true" "false"
@@ -201,14 +232,10 @@ else
   fi
 fi
 
-if [[ -f "e2e/runtime/seed.env" ]]; then
-  # shellcheck disable=SC1091
-  source e2e/runtime/seed.env
+if [[ -f "$seed_file" ]]; then
+  load_seed_file "$seed_file"
 fi
 
-# Downloads must survive hotlink protection (the app fetches blobs; it must not
-# window.open() asset URLs, which send Sec-Fetch-Dest: document and get 403'd).
-# Recreate the proxy with hotlink on and run the dedicated download spec.
 if [[ "${WITH_PLAYWRIGHT}" == "true" && "${PLAYWRIGHT_SECURITY_ONLY}" != "true" ]]; then
   echo "[e2e] Recreating proxy with hotlink protection enabled"
   IPP_OPTIONS_ALLOW_DOWNLOAD="true" IPP_SECURITY_HOTLINK_PROTECTION="true" \
@@ -219,29 +246,35 @@ if [[ "${WITH_PLAYWRIGHT}" == "true" && "${PLAYWRIGHT_SECURITY_ONLY}" != "true" 
     (
       cd web
       set -a
-      # shellcheck disable=SC1091
-      source "${PWD}/../e2e/runtime/seed.env"
+      load_seed_file "${seed_file}"
       export E2E_EXTERNAL_BASE_URL="${host_url}"
       export E2E_HOTLINK_PROTECTION="true"
       set +a
       npx playwright test e2e/share-download-hotlink.spec.ts --project=chromium --workers=1
     )
   done
-  # Restore the default (hotlink off) proxy so a --keep-up stack behaves normally.
   IPP_OPTIONS_ALLOW_DOWNLOAD="true" IPP_SECURITY_HOTLINK_PROTECTION="false" \
     "${compose[@]}" "${profiles[@]}" up -d --force-recreate proxy >/dev/null 2>&1 || true
 fi
 
+if [[ "${RUN_CHUNKED_UPLOAD}" == "true" ]]; then
+  if [[ "${PROXY_MODE}" == "caddy" || "${PROXY_MODE}" == "both" ]]; then
+    run_chunked_upload_case
+  else
+    echo "[e2e] Skipping chunked-upload case: it needs the caddy proxy (got ${PROXY_MODE})"
+  fi
+fi
+
 if [[ "${PROXY_MODE}" == "caddy" || "${PROXY_MODE}" == "both" ]]; then
-  echo "[e2e] Caddy demo URL:   http://localhost:8080/share/${DEFAULT_SHARE_KEY}"
+  echo "[e2e] Caddy demo URL:   http://localhost:${IPP_E2E_CADDY_PORT:-8080}/share/${DEFAULT_SHARE_KEY}"
 fi
 if [[ "${PROXY_MODE}" == "traefik" || "${PROXY_MODE}" == "both" ]]; then
-  echo "[e2e] Traefik demo URL: http://localhost:8081/share/${DEFAULT_SHARE_KEY}"
+  echo "[e2e] Traefik demo URL: http://localhost:${IPP_E2E_TRAEFIK_PORT:-8081}/share/${DEFAULT_SHARE_KEY}"
 fi
 
 if [[ "${KEEP_UP}" == "true" ]]; then
   echo "[e2e] Stack kept running. Stop it with:"
-  echo "       docker compose -f ${COMPOSE_FILE} down -v --remove-orphans"
+  echo "       docker compose -f ${COMPOSE_FILE} --profile '*' down -v --remove-orphans"
 else
   echo "[e2e] Completed successfully"
 fi

@@ -1,7 +1,7 @@
 version: 2
 updates:
-  - package-ecosystem: "gomod"
-    directory: "/proxy"
+  - package-ecosystem: "cargo"
+    directory: "/proxy-rs"
     schedule:
       interval: "weekly"
 

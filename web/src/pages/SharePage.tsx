@@ -1,6 +1,6 @@
 import { useParams } from '@solidjs/router';
-import { AlertCircle, Images } from 'lucide-solid';
-import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { AlertCircle, Images, Upload } from 'lucide-solid';
+import { batch, createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
 import {
   captureEvent,
   getShareRouteTypeFromPath,
@@ -9,7 +9,7 @@ import {
   unregisterPage,
   unregisterShareContext,
 } from '~/analytics';
-import { api, PasswordRequiredError } from '~/api/client';
+import { api, openShareApi, PasswordRequiredError } from '~/api/client';
 import type { Asset } from '~/api/types';
 import { t } from '~/i18n';
 import AssetTimeline from '~/components/AssetTimeline';
@@ -17,10 +17,13 @@ import AssetViewer from '~/components/AssetViewer';
 import DownloadProgress from '~/components/DownloadProgress';
 import PasswordPrompt from '~/components/PasswordPrompt';
 import ShareTopBar from '~/components/ShareTopBar';
-import UploadModal from '~/components/UploadModal';
+import UploadModal, { type UploadModalActions } from '~/components/UploadModal';
+import { useDemoShare, useShareCapture } from '~/demo/context';
+import { watchShareAccess } from '~/api/watchShareAccess';
 import { useMatchMedia } from '~/hooks/useMatchMedia';
 import {
   assets,
+  closeViewer,
   error,
   getSelectedAssets,
   isLoading,
@@ -34,6 +37,7 @@ import {
   setSharedLink,
   sharedLink,
 } from '~/store/share';
+import { canAddPhotos, isUploadableMediaType } from '~/upload/intake';
 import {
   downloadAssets,
   emptyDownloadState,
@@ -44,20 +48,36 @@ import { assetIdFromHash } from '~/utils/viewerDeepLink';
 
 export default function SharePage() {
   const params = useParams();
+  return <ShareExperience shareKey={params.key} />;
+}
+
+export function ShareExperience(props: { shareKey?: string }) {
+  const demo = useDemoShare();
+  const track = useShareCapture();
+  setIsLoading(true);
   const wide = useMatchMedia('(min-width: 820px)');
   const dark = useMatchMedia('(prefers-color-scheme: dark)');
   const [downloadState, setDownloadState] = createSignal(emptyDownloadState());
   const [showUploadModal, setShowUploadModal] = createSignal(false);
+  const [isDraggingFiles, setIsDraggingFiles] = createSignal(false);
   const [collapsed, setCollapsed] = createSignal(false);
   const [scrollEl, setScrollEl] = createSignal<HTMLDivElement>();
 
-  let loadSeq = 0;
+  let activeLoad: AbortController | undefined;
+  let uploadActions: UploadModalActions | undefined;
+  let dragDepth = 0;
 
   onMount(() => {
-    registerPage('share');
+    if (!demo) registerPage('share');
   });
 
   onCleanup(() => {
+    activeLoad?.abort();
+    if (demo) {
+      setSharedLink(null);
+      closeViewer();
+      return;
+    }
     unregisterShareContext();
     unregisterPage();
   });
@@ -68,28 +88,83 @@ export default function SharePage() {
     setCollapsed(el.scrollTop > 44);
   }
 
-  async function loadSharedLink(requestKey?: string) {
-    const key = requestKey ?? params.key;
-    if (!key) return;
+  const canDropFiles = () => canAddPhotos(Boolean(demo)) && !selectedAsset();
 
-    const seq = ++loadSeq;
-    const shareType = window.location.pathname.startsWith('/s/') ? 's' : 'share';
-    api.setShareKey(key, shareType);
+  function handleFileDrag(event: DragEvent) {
+    const transfer = event.dataTransfer;
+    if (!transfer?.types.includes('Files')) return;
+    event.preventDefault();
+    const acceptsDrop =
+      canDropFiles() &&
+      (transfer.items.length === 0 ||
+        Array.from(transfer.items).some(
+          (item) => item.kind === 'file' && (item.type === '' || isUploadableMediaType(item.type))
+        ));
+    transfer.dropEffect = acceptsDrop ? 'copy' : 'none';
+    if (acceptsDrop && event.type === 'dragenter') {
+      dragDepth += 1;
+      setIsDraggingFiles(true);
+    }
+  }
+
+  function handleFileDragLeave() {
+    if (dragDepth === 0) return;
+    dragDepth -= 1;
+    if (dragDepth === 0) setIsDraggingFiles(false);
+  }
+
+  function clearFileDrag() {
+    dragDepth = 0;
+    setIsDraggingFiles(false);
+  }
+
+  function handleAlbumDrop(event: DragEvent) {
+    clearFileDrag();
+    if (event.defaultPrevented) return;
+    const files = event.dataTransfer?.files;
+    if (!files?.length) return;
+    event.preventDefault();
+    if (canDropFiles()) uploadActions?.addFiles(files);
+  }
+
+  async function loadSharedLink(key = props.shareKey) {
+    if (!demo && !key) return;
+
+    activeLoad?.abort();
+    const controller = new AbortController();
+    activeLoad = controller;
+    clearFileDrag();
+    if (!demo && key) {
+      const shareType = window.location.pathname.startsWith('/s/') ? 's' : 'share';
+      openShareApi(key, shareType);
+    }
     setIsLoading(true);
     setError(null);
     setPasswordRequired(false);
     setSharedLink(null);
 
     try {
-      const link = await api.getSharedLink();
-      if (seq !== loadSeq || params.key !== key) return;
+      const link = await (demo ?? api).getSharedLink(controller.signal);
+      if (controller.signal.aborted || props.shareKey !== key) return;
 
       setLoadedSharedLink(link);
+      if (demo) return;
+      const stopWatching = watchShareAccess(link, (needsPassword) => {
+        if (controller.signal.aborted || props.shareKey !== key) return;
+        controller.abort();
+        batch(() => {
+          setLoadedSharedLink(null);
+          clearFileDrag();
+          setShowUploadModal(false);
+          setDownloadState(emptyDownloadState());
+          setPasswordRequired(needsPassword);
+          setError(needsPassword ? null : t().share.accessEnded);
+        });
+        unregisterShareContext();
+      });
+      controller.signal.addEventListener('abort', stopWatching, { once: true });
       const count = assets().length;
 
-      // Asset hashes are stable deep links. Remove the incoming hash before
-      // opening so the viewer can add its own history entry and browser Back
-      // returns to this gallery instead of navigating away from the share.
       const requestedAssetId = assetIdFromHash(window.location.hash);
       if (requestedAssetId) {
         const assetIndex = assets().findIndex((asset) => asset.id === requestedAssetId);
@@ -121,40 +196,40 @@ export default function SharePage() {
         show_metadata: link.showMetadata,
       });
     } catch (err) {
-      if (seq !== loadSeq || params.key !== key) return;
+      if (controller.signal.aborted || props.shareKey !== key) return;
 
       if (err instanceof PasswordRequiredError) {
         setPasswordRequired(true);
-        captureEvent('share_password_required', {
+        track('share_password_required', {
           share_route_type: getShareRouteTypeFromPath(window.location.pathname),
         });
       } else {
         setError(err instanceof Error ? err.message : t().share.loadFailed);
-        captureEvent('share_load_failed', {
+        track('share_load_failed', {
           share_route_type: getShareRouteTypeFromPath(window.location.pathname),
         });
       }
     } finally {
-      if (seq === loadSeq) {
+      if (!controller.signal.aborted) {
         setIsLoading(false);
       }
     }
   }
 
-  createEffect(() => {
-    const key = params.key;
-    if (key) {
-      void loadSharedLink(key);
-    }
-  });
+  createEffect(on(() => props.shareKey, key => { void loadSharedLink(key); }));
 
   function runDownload(assetList: Asset[], source: DownloadSource) {
-    void downloadAssets(assetList, source, setDownloadState);
+    const load = activeLoad;
+    void downloadAssets(assetList, source, state => {
+      if (load && !load.signal.aborted) setDownloadState(state);
+    }, { media: demo, track });
   }
 
   return (
     <>
-      <title>{sharedLink()?.album?.albumName || t().share.documentTitleFallback} - Immich Public Proxy</title>
+      <Show when={!demo}>
+        <title>{sharedLink()?.album?.albumName || t().share.documentTitleFallback} - Immich Public Proxy</title>
+      </Show>
 
       <Show when={isLoading()}>
         <div class="share-state">
@@ -189,13 +264,23 @@ export default function SharePage() {
       </Show>
 
       <Show when={!isLoading() && !passwordRequired() && !error() && sharedLink()}>
-        <div class="album" data-theme={dark() ? 'dark' : 'light'} data-wide={wide() ? '1' : '0'}>
+        <div
+          class="album"
+          classList={{ 'is-upload-open': showUploadModal() }}
+          data-theme={dark() ? 'dark' : 'light'}
+          data-wide={wide() ? '1' : '0'}
+          onDragEnter={handleFileDrag}
+          onDragOver={handleFileDrag}
+          onDragLeave={handleFileDragLeave}
+          onDragEnd={clearFileDrag}
+          onDrop={handleAlbumDrop}
+        >
           <div class="album-scroll scrollbar-hide" ref={setScrollEl} onScroll={handleScroll}>
             <ShareTopBar
               dateRange={formatAlbumDateRange(assets())}
               wide={wide()}
               collapsed={collapsed()}
-              onUploadClick={() => setShowUploadModal(true)}
+              onUploadClick={() => demo ? setShowUploadModal(true) : uploadActions?.openPicker()}
               onDownloadSelected={() => runDownload(getSelectedAssets(), 'selection')}
             />
 
@@ -217,7 +302,24 @@ export default function SharePage() {
             </div>
           </div>
 
-          <UploadModal isOpen={showUploadModal()} onClose={() => setShowUploadModal(false)} />
+          <Show when={isDraggingFiles() && canDropFiles()}>
+            <div class="upload-drop-overlay" role="status" data-testid="upload-drop-overlay">
+              <div class="upload-drop-message">
+                <Upload size={30} aria-hidden="true" />
+                <strong>{t().upload.dropToUpload}</strong>
+                <span>{t().upload.photosAndVideos}</span>
+              </div>
+            </div>
+          </Show>
+
+          <UploadModal
+            ref={(actions) => {
+              uploadActions = actions;
+            }}
+            isOpen={showUploadModal()}
+            onOpen={() => setShowUploadModal(true)}
+            onClose={() => setShowUploadModal(false)}
+          />
 
           <DownloadProgress
             isOpen={downloadState().isOpen}

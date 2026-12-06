@@ -1,9 +1,8 @@
 import { Check, ImageOff, Play } from 'lucide-solid';
 import { batch, createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from 'solid-js';
 import type { Accessor } from 'solid-js';
-import { captureEvent } from '~/analytics';
-import { api } from '~/api/client';
 import type { Asset } from '~/api/types';
+import { useShareCapture, useShareThumbnail } from '~/demo/context';
 import { t } from '~/i18n';
 import { formatDuration, groupAssetsByDate } from '~/utils/dateUtils';
 import { createRetryingImage } from '~/utils/imageLoader';
@@ -16,6 +15,7 @@ import {
   isSelectionMode,
   selectAllFromDate,
   selectAsset,
+  shareCapabilities,
   toggleAssetSelection,
 } from '~/store/share';
 import TimelineScrubber from './TimelineScrubber';
@@ -38,15 +38,8 @@ interface Props {
   scrollContainer?: Accessor<HTMLDivElement | undefined>;
 }
 
-/** Rendered window: visible viewport plus this many viewports of overscan on each side. */
 const OVERSCAN = 1.5;
-/**
- * A per-frame scrollTop jump larger than this fraction of the viewport is a
- * teleport (scrubber drag / programmatic jump), not reading-speed scrolling.
- * While teleporting, row shells still render but image loads are deferred.
- */
 const FAST_SCROLL_VIEWPORT_FRACTION = 0.75;
-/** Image loads resume this long after the last teleport (if no scrollend fires first). */
 const SETTLE_MS = 150;
 
 const FALLBACK_METRICS: LayoutMetrics = {
@@ -70,20 +63,11 @@ function readMetrics(el: HTMLElement): LayoutMetrics {
   };
 }
 
-/**
- * Mount = load: the <img> gets its src the moment it enters the load
- * window, and unmounting removes the element. Grid tiles request the small
- * webp `thumbnail` size (the tile is at most a few hundred px — the old
- * `preview` fetched ~1440px images per tile); the viewer is what loads
- * `preview`. On error the tile retries the same URL once after a short
- * backoff (with a `&retry=1` marker so normal URLs stay CDN-cacheable),
- * then settles on a persistent placeholder over the thumbhash background.
- * A remount (scroll away and back) resets everything, as before.
- */
 function Thumb(props: { assetId: string }) {
+  const thumbnail = useShareThumbnail();
   const loader = createRetryingImage({
     sizes: () => ['thumbnail'] as const,
-    urlFor: (size, retry) => api.getThumbnailUrl(props.assetId, size) + (retry ? '&retry=1' : ''),
+    urlFor: (size, retry) => thumbnail(props.assetId, size, retry),
     key: () => props.assetId,
   });
 
@@ -110,10 +94,9 @@ function Thumb(props: { assetId: string }) {
 }
 
 export default function AssetTimeline(props: Props) {
+  const captureEvent = useShareCapture();
   const groupedAssets = createMemo(() => groupAssetsByDate(assets()));
 
-  // jsdom/SSR: without ResizeObserver the container can't be measured, so
-  // lay out against a fixed width and render every row (no windowing).
   const virtualize = typeof ResizeObserver !== 'undefined';
 
   const [box, setBox] = createSignal<HTMLDivElement>();
@@ -131,7 +114,6 @@ export default function AssetTimeline(props: Props) {
     computeTimelineLayout(groupedAssets(), virtualize ? width() : 1024, metrics())
   );
 
-  /** Rows currently in the DOM — pure function of scrollTop. */
   const renderRange = createMemo<RowRange>(
     () => {
       const shape = layout();
@@ -145,13 +127,6 @@ export default function AssetTimeline(props: Props) {
     { equals: rangesEqual }
   );
 
-  /**
-   * Rows whose tiles have a mounted <img>. Frozen while teleporting so a
-   * scrubber drag doesn't fire a request per intermediate position; catches
-   * up with renderRange as soon as scrolling settles. Tiles load only when
-   * their row is in BOTH ranges, so during a drag the (stale) load window
-   * quickly stops intersecting the render window and nothing loads.
-   */
   const [loadRange, setLoadRange] = createSignal<RowRange>(EMPTY_RANGE);
   createEffect(() => {
     const range = renderRange();
@@ -175,15 +150,10 @@ export default function AssetTimeline(props: Props) {
     };
   });
 
-  // --- measurement + scroll derivation ------------------------------------
-
   let settleTimer: number | null = null;
   let frameId: number | null = null;
   let lastScrollTop: number | null = null;
   let pendingAnchor: ScrollAnchor | null = null;
-  // Offset of the layout box inside the scroll content. Measuring it forces
-  // a reflow, so it is cached and refreshed only on measure/settle — the
-  // overscan absorbs the few px it can drift while the top bar collapses.
   let cachedBoxTop = 0;
 
   function measureBoxTop(container: HTMLElement): number {
@@ -198,17 +168,10 @@ export default function AssetTimeline(props: Props) {
     if (settleTimer !== null) clearTimeout(settleTimer);
     settleTimer = window.setTimeout(() => {
       settleTimer = null;
-      // Don't settle straight from the timer: after a main-thread stall the
-      // timer fires ahead of a queue of pending mousemove teleports, and
-      // settling here would load a full window mid-drag. Verify on the next
-      // frame — if those moves re-armed the timer, stay frozen.
       requestAnimationFrame(() => {
         if (settleTimer !== null) return;
         const container = getScrollContainer();
         if (container) measureBoxTop(container);
-        // syncScroll re-arms the timer if the position teleported again
-        // (queued moves that dispatched after the timer fired) — in that
-        // case stay frozen.
         syncScroll();
         if (settleTimer === null) setFastScroll(false);
       });
@@ -263,8 +226,6 @@ export default function AssetTimeline(props: Props) {
     const nextWidth = el.clientWidth;
     const current = untrack(width);
     if (nextWidth !== current && current > 0) {
-      // Width is about to change the whole geometry: remember what the user
-      // is looking at so the relayout effect can restore it.
       pendingAnchor = captureAnchor(untrack(layout), untrack(layoutScrollTop));
     }
 
@@ -278,7 +239,6 @@ export default function AssetTimeline(props: Props) {
     });
   }
 
-  // Keep the top-visible row stable across relayouts (width change).
   createEffect(() => {
     const shape = layout();
     const container = getScrollContainer();
@@ -316,11 +276,6 @@ export default function AssetTimeline(props: Props) {
       scheduleSync();
     };
 
-    // No `scrollend` listener on purpose: Chromium fires scrollend after
-    // every programmatic scrollTop assignment, so during a scrubber drag
-    // (one teleport per mousemove) it would end the fast-scroll freeze
-    // between every move and load a window per intermediate position. The
-    // settle timer ("no teleport for SETTLE_MS") is the reliable signal.
     container.addEventListener('scroll', onScroll, { passive: true });
     window.addEventListener('resize', onResize);
     measure();
@@ -336,8 +291,6 @@ export default function AssetTimeline(props: Props) {
     if (settleTimer !== null) clearTimeout(settleTimer);
     if (frameId !== null) cancelAnimationFrame(frameId);
   });
-
-  // --- selection / click handlers (unchanged behavior) --------------------
 
   let longPressTimer: number | null = null;
   let longPressAsset: Asset | null = null;
@@ -361,6 +314,7 @@ export default function AssetTimeline(props: Props) {
   }
 
   function handleAssetLongPress(asset: Asset) {
+    if (!shareCapabilities().canDownload) return;
     if (!isSelectionMode()) {
       captureEvent('selection_mode_enabled', { source: 'long_press' });
     }
@@ -388,8 +342,6 @@ export default function AssetTimeline(props: Props) {
   onCleanup(() => {
     if (longPressTimer !== null) clearTimeout(longPressTimer);
   });
-
-  // --- render --------------------------------------------------------------
 
   const px = (value: number) => `${value}px`;
 
@@ -423,10 +375,6 @@ export default function AssetTimeline(props: Props) {
           class="thumb-img-slot"
           data-testid="gallery-thumb-slot"
           data-view-transition-asset-id={asset.id}
-          // Thumbhash placeholder: paints instantly while the real thumbnail
-          // loads and stays visible behind the broken-image fallback. The
-          // decode is memoized module-wide, so remounts during virtual
-          // scrolling never re-decode.
           style={{ 'background-image': thumbhashBackground(asset.thumbhash) }}
         >
           <Show when={load()}>

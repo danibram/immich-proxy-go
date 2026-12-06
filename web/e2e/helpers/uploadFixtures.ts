@@ -7,7 +7,7 @@ export interface UploadFixture {
   buffer: Buffer;
 }
 
-const fixtures: Record<FixtureVariant, Record<UploadFormat, string>> = {
+const ffmpegAndImageIoFixtures: Record<FixtureVariant, Record<UploadFormat, string>> = {
   long: {
     png: 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAACXBIWXMAAAABAAAAAQBPJcTWAAAALUlEQVR4nGM0Sp3BQEvAQlPTRy0YtWDUglELRi0YtWDUglELRi0YtWDUAioCAGAbAa0P/Ea+AAAAAElFTkSuQmCC',
     jpg: '/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAIKADAAQAAAABAAAAIAAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAIAAgAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAv/aAAwDAQACEQMRAD8A+b6KKK/og/BwooooA//Q+b6KKK/og/BwooooA//Z',
@@ -26,11 +26,10 @@ const mimeTypes: Record<UploadFormat, string> = {
   heic: 'image/heic',
 };
 
-/** Valid 32x32 image fixtures generated with ffmpeg and macOS ImageIO. */
 export function getUploadFixture(variant: FixtureVariant, format: UploadFormat): UploadFixture {
   return {
     extension: format,
     mimeType: mimeTypes[format],
-    buffer: Buffer.from(fixtures[variant][format], 'base64'),
+    buffer: Buffer.from(ffmpegAndImageIoFixtures[variant][format], 'base64'),
   };
 }

@@ -1,3 +1,4 @@
+import { fixtureAsset } from '~/test/shareFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Asset } from '~/api/types';
 import {
@@ -13,7 +14,6 @@ import {
 describe('Date Utils', () => {
   describe('formatDateLabel', () => {
     beforeEach(() => {
-      // Mock current date to 2024-01-20
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2024-01-20T12:00:00Z'));
     });
@@ -36,7 +36,6 @@ describe('Date Utils', () => {
       const date = new Date('2024-01-15T10:00:00Z');
       const result = formatDateLabel(date);
       expect(result).toContain('15');
-      // Check for either English or Spanish month name (locale-dependent)
       expect(result.toLowerCase()).toMatch(/january|enero/);
     });
 
@@ -58,15 +57,15 @@ describe('Date Utils', () => {
 
   describe('groupAssetsByDate', () => {
     const assets: Asset[] = [
-      { id: 'a1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00Z' },
-      { id: 'a2', type: 'IMAGE', originalFileName: 'photo2.jpg', fileCreatedAt: '2024-01-15T14:00:00Z' },
-      { id: 'a3', type: 'IMAGE', originalFileName: 'photo3.jpg', fileCreatedAt: '2024-01-16T10:00:00Z' },
-      { id: 'a4', type: 'VIDEO', originalFileName: 'video1.mp4', fileCreatedAt: '2024-01-14T08:00:00Z' },
+      fixtureAsset({ id: 'a1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00Z' }),
+      fixtureAsset({ id: 'a2', type: 'IMAGE', originalFileName: 'photo2.jpg', fileCreatedAt: '2024-01-15T14:00:00Z' }),
+      fixtureAsset({ id: 'a3', type: 'IMAGE', originalFileName: 'photo3.jpg', fileCreatedAt: '2024-01-16T10:00:00Z' }),
+      fixtureAsset({ id: 'a4', type: 'VIDEO', originalFileName: 'video1.mp4', fileCreatedAt: '2024-01-14T08:00:00Z' }),
     ];
 
     it('groups assets by date', () => {
       const groups = groupAssetsByDate(assets);
-      expect(groups.length).toBe(3); // 3 different dates
+      expect(groups.length).toBe(3);
     });
 
     it('sorts groups by date descending (newest first)', () => {
@@ -86,7 +85,6 @@ describe('Date Utils', () => {
       const groups = groupAssetsByDate(assets);
       const jan15Group = groups.find(g => g.date === '2024-01-15')!;
 
-      // 14:00 should come before 10:00
       expect(jan15Group.assets[0].id).toBe('a2');
       expect(jan15Group.assets[1].id).toBe('a1');
     });
@@ -96,7 +94,7 @@ describe('Date Utils', () => {
       const jan16Group = groups[0];
 
       expect(jan16Group.year).toBe(2024);
-      expect(jan16Group.month).toBe(0); // January = 0
+      expect(jan16Group.month).toBe(0);
       expect(jan16Group.day).toBe(16);
     });
 
@@ -107,13 +105,13 @@ describe('Date Utils', () => {
 
     it('uses the asset local date as the canonical group key', () => {
       const groups = groupAssetsByDate([
-        {
+        fixtureAsset({
           id: 'local-late',
           type: 'IMAGE',
           originalFileName: 'photo.jpg',
           fileCreatedAt: '2024-01-16T00:30:00.000Z',
           localDateTime: '2024-01-15T23:30:00',
-        } as Asset,
+        }),
       ]);
 
       expect(groups[0].date).toBe('2024-01-15');
@@ -123,21 +121,21 @@ describe('Date Utils', () => {
   describe('getAssetDateKey', () => {
     it('does not shift localDateTime through UTC conversion', () => {
       expect(
-        getAssetDateKey({
+        getAssetDateKey(fixtureAsset({
           id: 'asset-local',
           type: 'IMAGE',
           originalFileName: 'photo.jpg',
           fileCreatedAt: '2024-01-16T00:30:00.000Z',
           localDateTime: '2024-01-15T23:30:00',
-        } as Asset)
+        }))
       ).toBe('2024-01-15');
     });
   });
 
   describe('formatAlbumDateRange', () => {
     const sampleAssets: Asset[] = [
-      { id: 'a1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00Z' },
-      { id: 'a2', type: 'IMAGE', originalFileName: 'photo2.jpg', fileCreatedAt: '2024-06-20T10:00:00Z' },
+      fixtureAsset({ id: 'a1', type: 'IMAGE', originalFileName: 'photo1.jpg', fileCreatedAt: '2024-01-15T10:00:00Z' }),
+      fixtureAsset({ id: 'a2', type: 'IMAGE', originalFileName: 'photo2.jpg', fileCreatedAt: '2024-06-20T10:00:00Z' }),
     ];
 
     it('returns null for empty list', () => {

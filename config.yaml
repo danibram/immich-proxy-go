@@ -1,94 +1,50 @@
-# Immich Public Proxy Configuration
-
 immich:
-  # URL to your Immich instance (internal network URL, not public)
   url: "https://photos.example.com"
 
 proxy:
-  # Port to run the proxy on
   port: 3000
-  # Public URL for the proxy (optional, used for generating links and CORS)
-  # If not set, will use the request host
   public_url: ""
 
 options:
-  # Allow downloads when the Immich shared link also permits them
   allow_download: true
-  # Maximum image quality returned by download endpoints:
-  # preview, fullsize, or original. Videos always keep original quality.
   max_download_quality: original
-  # Maximum viewer zoom quality: preview or fullsize. Fullsize is only used
-  # when the Immich shared link has allowDownload enabled.
   max_zoom_quality: preview
-  # Show EXIF metadata in the viewer
   show_metadata: true
-  # Cache TTL in seconds for static assets
   cache_ttl: 3600
-  # Max-age (seconds) advertised for thumbnails of PUBLIC shares, letting a
-  # CDN (e.g. Cloudflare) cache them at the edge so Immich is not re-hit on
-  # every gallery view. 0 disables it. Password-protected shares are NEVER
-  # publicly cached, regardless of this value. Originals/video stay no-store.
   share_media_cache_ttl: 0
-  # Max-age (seconds) for thumbnails of PASSWORD-PROTECTED shares. Marked
-  # Cache-Control: private, so only the authenticated visitor's own browser
-  # caches them; shared caches (CDNs) must not. 0 disables it (no-store).
   protected_media_cache_ttl: 0
 
 security:
-  # Rate limit: requests per minute for general endpoints
-  # Note: Each thumbnail is 1 request, so with many photos you need a high limit
   rate_limit: 1000
-  # Rate limit: password attempts per minute (protection against brute force)
   password_rate_limit: 5
-  # Maximum upload size in MB
   max_upload_size: 100
 
-  # CORS: Allowed origins for cross-origin requests
-  # IMPORTANT: In production with a reverse proxy (Caddy, Traefik, nginx),
-  # you MUST configure this explicitly with your domain(s).
-  # If empty and public_url is not set, ALL cross-origin requests are rejected.
-  # Example: ["https://photos.example.com"]
-  # For multiple domains: ["https://photos.example.com", "https://share.example.com"]
+  chunked_upload_enabled: true
+  upload_chunk_size: 50
+  max_chunked_upload_size: 2048
+  upload_spool_dir: ""
+  max_upload_sessions: 20
+  max_upload_sessions_per_share: 0
+  upload_session_ttl: 2h
+
   allowed_origins: []
 
-  # Enable HSTS header (usually better to configure this in your reverse proxy)
   enable_hsts: false
 
-  # Cookie secret for signing cookies (auto-generated if empty, but won't persist across restarts)
-  # Generate with: openssl rand -hex 32
   cookie_secret: ""
 
-  # Hotlink protection: block direct URL access to all API endpoints
-  # When enabled, all API calls must come from the web app (verified via browser headers)
-  # This prevents:
-  # - Direct URL access to images/videos
-  # - Hotlinking from other websites
-  # - Using the API outside of the web interface
   hotlink_protection: false
 
-  # Trust X-Forwarded-For / X-Real-IP / X-Forwarded-Proto headers.
-  # SET TO true ONLY when the proxy sits behind a reverse proxy that
-  # strips/replaces these headers (Caddy, Traefik, nginx with proper
-  # real_ip config, etc.). With this off, rate-limit buckets are always
-  # keyed on the TCP RemoteAddr, which prevents clients from rotating
-  # X-Forwarded-For to bypass the password brute-force limiter.
   trust_proxy_headers: false
 
-  # Force-mark auth cookies with the Secure attribute regardless of the
-  # request scheme. Enable when behind a TLS-terminating reverse proxy
-  # that talks to this service over plaintext HTTP.
   force_secure_cookies: false
 
-  # Maximum number of simultaneous ZIP download jobs across all shares.
-  # Each job uses a temp file; an attacker with a share URL could
-  # otherwise trigger unbounded disk usage. Set to 0 to disable the cap.
   max_concurrent_download_jobs: 5
 
-# PostHog (optional). Injected into index.html at runtime; disabled by default.
 analytics:
   posthog:
     enabled: false
-    api_key: ""                              # phc_... (PostHog project API key)
+    api_key: ""
     host: "https://us.i.posthog.com"
     disable_session_recording: true
     autocapture: false

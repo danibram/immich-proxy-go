@@ -73,9 +73,9 @@
      inkscape:window-maximized="0"
      inkscape:current-layer="svg6" /><style
      id="style1">
-    .lock-body { fill: #333333; } /* Color del cuerpo del candado (Gris oscuro) */
-    .lock-shackle { fill: none; stroke: #333333; stroke-width: 2.5; stroke-linecap: round; } /* Arco del candado */
-    .immich-logo-white { fill: #FFFFFF; } /* Logo de Immich en blanco */
+    .lock-body { fill: #333333; }
+    .lock-shackle { fill: none; stroke: #333333; stroke-width: 2.5; stroke-linecap: round; }
+    .immich-logo-white { fill: #FFFFFF; }
   </style><rect
      class="lock-body"
      x="1.1198292"

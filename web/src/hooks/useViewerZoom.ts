@@ -1,4 +1,4 @@
-import { createEffect, createSignal } from 'solid-js';
+import { createEffect, createMemo, createSignal, on } from 'solid-js';
 import type { Accessor } from 'solid-js';
 
 interface ViewerZoomOptions {
@@ -87,7 +87,7 @@ export function useViewerZoom(options: ViewerZoomOptions) {
     apply(scale() * factor);
   }
 
-  function onWheel(event: WheelEvent) {
+  function onWheel(event: Pick<WheelEvent, 'deltaY' | 'preventDefault'>) {
     if (!options.enabled()) return;
     event.preventDefault();
     const factor = Math.exp(-event.deltaY * 0.002);
@@ -101,10 +101,7 @@ export function useViewerZoom(options: ViewerZoomOptions) {
     else apply(2.5);
   }
 
-  // Returns true when zoom owns the pointer event. At scale 1 a single
-  // pointer remains available to the carousel; a second pointer promotes the
-  // gesture to pinch and cancels carousel movement.
-  function onPointerDown(event: PointerEvent): boolean {
+  function onPointerDown(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY' | 'currentTarget'>): boolean {
     if (!options.enabled()) return false;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -116,7 +113,7 @@ export function useViewerZoom(options: ViewerZoomOptions) {
       pinchStartScale = scale();
       pinchStartMidpoint = midpoint(a, b);
       pinchStartTranslation = { x: x(), y: y() };
-      (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+      if (event.currentTarget instanceof Element) event.currentTarget.setPointerCapture?.(event.pointerId);
       return true;
     }
 
@@ -125,14 +122,14 @@ export function useViewerZoom(options: ViewerZoomOptions) {
       setInteracting(true);
       panStartPointer = { x: event.clientX, y: event.clientY };
       panStartTranslation = { x: x(), y: y() };
-      (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+      if (event.currentTarget instanceof Element) event.currentTarget.setPointerCapture?.(event.pointerId);
       return true;
     }
 
     return false;
   }
 
-  function onPointerMove(event: PointerEvent): boolean {
+  function onPointerMove(event: Pick<PointerEvent, 'pointerId' | 'clientX' | 'clientY'>): boolean {
     if (!pointers.has(event.pointerId)) return false;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -159,7 +156,7 @@ export function useViewerZoom(options: ViewerZoomOptions) {
     return gestureActive;
   }
 
-  function onPointerUp(event: PointerEvent): boolean {
+  function onPointerUp(event: Pick<PointerEvent, 'pointerId'>): boolean {
     const owned = gestureActive || zoomed();
     pointers.delete(event.pointerId);
     if (pointers.size < 2) {
@@ -177,10 +174,8 @@ export function useViewerZoom(options: ViewerZoomOptions) {
     return owned;
   }
 
-  createEffect(() => {
-    options.assetId();
-    reset();
-  });
+  const assetId = createMemo(options.assetId);
+  createEffect(on(assetId, reset));
 
   const transform = () => `translate3d(${x()}px, ${y()}px, 0) scale(${scale()})`;
 

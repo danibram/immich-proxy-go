@@ -6,23 +6,15 @@
   padding: 10px 44px 150px 18px;
 }
 
-/* The virtual timeline box: rows are absolutely positioned inside it and
-   its height is set from the computed layout. The horizontal inset is a
-   margin (not padding) so the measured clientWidth equals the row width
-   the layout math uses. Group spacing lives in the layout (--grp-space). */
 .app-share .vtl {
   margin: 0 var(--gallery-inset);
   contain: layout style;
 }
 
-/* Rows have explicit geometry, so their layout and paint never leak out —
-   containment keeps window shifts (mount/unmount at the edges) local. */
 .app-share .vrow {
   contain: layout style;
 }
 
-/* Header rows get an explicit height (--grp-head-h) from the layout; the
-   paddings below must add up so the label keeps its old baseline. */
 .app-share .grp-head {
   display: flex;
   align-items: center;
@@ -66,9 +58,6 @@
   font-size: 18px;
 }
 
-/* Tiles are placed by the layout engine: left/width/height are inline
-   styles computed from the asset ratios, so the placeholder box always has
-   the final image dimensions (zero CLS). */
 .app-share .gallery-item {
   position: absolute;
   top: 0;
@@ -95,8 +84,6 @@
   height: 100%;
 }
 
-/* Thumbhash placeholder painted by an inline background-image; the loaded
-   <img> covers it completely. */
 .app-share .thumb-img-slot {
   background-size: cover;
   background-position: center;
@@ -106,8 +93,6 @@
   object-fit: cover;
 }
 
-/* Persistent placeholder when a tile exhausted its retries: subtle icon over
-   the thumbhash background (which stays on the slot). */
 .app-share .thumb-broken {
   position: absolute;
   inset: 0;
@@ -175,6 +160,35 @@
   background: var(--accent);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .app-share :is(.grp-sel, .thumb-mark) {
+    animation: selection-mark-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  .app-share .grp-sel + .grp-title {
+    animation: selection-date-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+}
+
+@keyframes selection-mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+
+@keyframes selection-date-in {
+  from {
+    transform: translateX(-32px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-share :is(.gallery-item, .thumb-veil) {
+    transition: none;
+  }
+}
+
 .app-share .gallery-foot {
   text-align: center;
   color: var(--fg-3);
@@ -208,11 +222,6 @@
   right: 0;
   bottom: 0;
   width: 64px;
-  /* The track is a positioning rail only. It must NOT capture pointer
-     events: it overlays the photo grid full-height, and when the scrubber
-     is idle it is invisible (opacity 0) — an invisible strip that eats
-     clicks sends users to another date when they meant to open a photo.
-     Only the grip (the pill with the arrows) is interactive. */
   pointer-events: none;
 }
 
@@ -226,7 +235,6 @@
   display: block;
   width: 48px;
   height: 48px;
-  /* Re-enable events here: the grip is the ONLY scrub handle. */
   pointer-events: auto;
   touch-action: none;
   cursor: grab;

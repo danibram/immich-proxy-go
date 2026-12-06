@@ -42,12 +42,6 @@ const scenarios: DownloadScenario[] = [
 
 const allFormats: UploadFormat[] = ['png', 'jpg', 'heic'];
 
-/**
- * Render a download body for assertion messages. Short bodies are shown
- * verbatim so an error payload saved as a file (e.g. the 26-byte
- * `{"passwordRequired":true}`) is instantly diagnosable instead of
- * "binary contents differ".
- */
 function describeBody(body: Buffer): string {
   if (body.length > 200) return `${body.length} bytes (binary)`;
   return `${body.length} bytes: ${JSON.stringify(body.toString('utf8'))}`;
@@ -64,7 +58,6 @@ interface UploadedAsset {
   buffer: Buffer;
 }
 
-/** Upload this scenario's fixture for a format and return its asset id + bytes. */
 async function uploadFormat(
   request: APIRequestContext,
   scenario: DownloadScenario,
@@ -79,7 +72,6 @@ async function uploadFormat(
   return { id: upload.id, buffer: fixture.buffer };
 }
 
-/** Assert a ZIP buffer holds exactly one entry per format with exact bytes. */
 function expectZipContents(zip: Buffer, expected: Map<UploadFormat, Buffer>, label: string) {
   expect(zip.length, `${label} must not be an empty/error payload — got ${describeBody(zip)}`).toBeGreaterThan(26);
   const entries = unzipEntries(zip);
@@ -101,7 +93,6 @@ async function openShareDesktop(page: Page, route: ShareRoute) {
   }
 }
 
-/** Locate the gallery tile of a given asset via its thumbnail URL. */
 async function galleryTileFor(page: Page, assetId: string) {
   const tile = page
     .locator('[data-testid="gallery-item"]')
@@ -115,7 +106,6 @@ async function galleryTileFor(page: Page, assetId: string) {
   return tile;
 }
 
-/** Enter selection mode and select the given tiles. */
 async function selectTiles(page: Page, tiles: Awaited<ReturnType<typeof galleryTileFor>>[]) {
   await page.getByRole('button', { name: 'Select' }).click();
   for (const tile of tiles) {
@@ -123,13 +113,6 @@ async function selectTiles(page: Page, tiles: Awaited<ReturnType<typeof galleryT
   }
 }
 
-/**
- * Trigger a window.open()-based download and capture the bytes the user
- * really receives — whether the navigation becomes a browser download
- * (Content-Disposition: attachment, attributed to the opener or the popup
- * depending on timing) or an inline render of the asset. Listeners attach at
- * context level BEFORE the trigger so no event can be missed.
- */
 async function captureWindowOpenBytes(
   page: Page,
   urlPattern: RegExp,
@@ -161,8 +144,6 @@ async function captureWindowOpenBytes(
     };
     const onResponse = (response: Response) => {
       if (!urlPattern.test(response.url())) return;
-      // body() rejects when the navigation turned into a download; the
-      // download listener wins in that case.
       response
         .body()
         .then(finish)
@@ -174,8 +155,6 @@ async function captureWindowOpenBytes(
     };
 
     page.on('download', onDownload);
-    // Some browsers render the asset in the SAME tab (window.open reuse) or
-    // inline in the popup — capture the response bytes in those cases too.
     page.on('response', onResponse);
     context.on('page', onPage);
     cleanups.push(() => {
