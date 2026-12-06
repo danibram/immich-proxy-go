@@ -23,7 +23,6 @@ services:
       - IMMICH_URL=http://immich-server:2283
       - PUBLIC_BASE_URL=https://photos.example.com
       - IPP_SECURITY_ALLOWED_ORIGINS=https://photos.example.com
-      - IPP_COOKIE_SECRET=your-secret-here
     ports:
       - "3000:3000"
     healthcheck:
@@ -101,7 +100,6 @@ server {
 
 ### Configuration
 - [ ] `allowed_origins` explicitly set
-- [ ] `cookie_secret` set (persistent across restarts)
 - [ ] Rate limits configured appropriately
 - [ ] Upload size limit set
 
@@ -163,7 +161,7 @@ docker logs immich-public-proxy 2>&1 | jq 'select(.level == "error")'
 - Check browser console for specific origin being blocked
 
 **Password not persisting**
-- Set `cookie_secret` for persistence across restarts
+- Sign in again after a proxy restart or upgrade from signed password cookies
 - Check `Secure` cookie flag if testing over HTTP
 
 **Rate limiting in development**

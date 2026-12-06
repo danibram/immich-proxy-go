@@ -18,7 +18,7 @@ The proxy automatically detects which format is being used and communicates with
 ## Authentication
 
 Password-protected shares require authentication via:
-- Cookie: `immich-share-password` (signed value)
+- Cookie: `immich-share-session` (opaque session ID)
 - Header: `X-Immich-Share-Password` (raw password)
 
 ## Endpoints Overview
@@ -120,8 +120,8 @@ POST /share/{key}/api/shared-links/me/password
 Content-Type: application/json
 ```
 
-Exchanges the share password for a signed cookie so every subsequent media
-request authenticates without re-sending the password. Against Immich v3 the
+Exchanges the share password for a cookie containing an opaque session ID.
+The proxy checks the session and its expiry for subsequent requests. Against Immich v3 the
 proxy also obtains and caches the upstream share token. Hard rate limit
 (`security.password_rate_limit`) — this is the brute-force surface.
 
@@ -135,11 +135,18 @@ proxy also obtains and caches the upstream share token. Hard rate limit
 {"valid": true}
 ```
 
-Sets `immich-share-password` cookie on success.
+Sets the `immich-share-session` cookie for protected links. The session belongs
+to the link used to sign in and expires after 24 hours or when the link expires,
+whichever comes first. Restarting the proxy ends active sessions. Older signed
+password cookies require signing in again.
 
 **Errors**:
+- `400 Bad Request`: Invalid body or body larger than 8 KiB
 - `401 Unauthorized`: Invalid password
+- `409 Conflict`: A concurrent request changed the session during sign-in
+- `410 Gone`: Shared link expired
 - `429 Too Many Requests`: Rate limited
+- `503 Service Unavailable`: The proxy could not create a session
 
 ---
 

@@ -1,47 +1,41 @@
-# ADR-006: Signed Password Cookies
+# ADR-006: Share sessions
 
 ## Status
-Accepted
 
-## Context
-Password-protected shares need to store the password client-side to avoid re-prompting. The original implementation stored the password in plain text in a cookie.
+Accepted. Replaces the signed password cookie design.
 
 ## Decision
-Sign password cookies using HMAC-SHA256:
 
-The cookie contains the password and its HMAC-SHA256 signature, both encoded with padded URL-safe Base64 and separated by a period. [Cookie signing and verification](../../proxy-rs/src/share/credentials.rs)
+After Immich confirms a password, the proxy issues a random 256-bit session ID
+in the `immich-share-session` cookie. The cookie uses `HttpOnly` and
+`SameSite=Strict`, with `Secure` on HTTPS or when forced by configuration.
 
-Cookie attributes:
-- `HttpOnly: true` - Prevents JavaScript access
-- `SameSite: Strict` - Prevents CSRF
-- `MaxAge: 86400` - 24 hour expiration
+The proxy holds the credentials in memory for Immich v2 and v3. It checks the
+link identifier, whether the URL uses a key or a slug, and the expiry on each
+cookie lookup. Sessions last up to 24 hours and end earlier if the link expires.
+Signing in again replaces the previous session under the store lock. Concurrent
+renewals of the same session produce one successor. Issuing that successor
+requires the Immich check to still be current.
 
-`Secure` cookie behavior is environment-aware:
-- `Secure=true` when any of:
-  - `security.force_secure_cookies=true`
-  - `security.trust_proxy_headers=true` and `X-Forwarded-Proto=https`
-  - `proxy.public_url` starts with `https://`
-- otherwise `Secure=false` (local HTTP/dev compatibility)
+The proxy revokes cookie sessions when Immich rejects their credentials or
+confirms that the link became public. The same authorization result invalidates
+cached media permissions. A rejected password affects that credential. A missing
+or expired link invalidates all its permissions. A public transition keeps the
+anonymous permission and drops the protected ones. Responses can expire the legacy
+`immich-share-password` cookie without touching a newer session.
 
-The signing secret:
-- Can be configured via `security.cookie_secret`
-- Auto-generated if not provided (warning logged)
-- Should be set in production for cookie persistence across restarts
+An in-flight check cannot recreate a media grant after invalidation. Link-wide
+invalidation preserves sessions and grants established by newer checks.
+Transient failures preserve sessions. Only a link authorization check can
+revoke a session. A denied media response does not make that decision.
+
+The proxy stores up to 4,096 live sessions. It reclaims expired entries and
+keeps active sessions when the store is full.
 
 ## Consequences
-### Positive
-- Tamper detection via HMAC signature
-- Cookie cannot be modified by attackers
-- Standard cookie security attributes
 
-### Negative
-- Password is still readable (base64 encoded, not encrypted)
-- Auto-generated secret doesn't persist across restarts
-- In local HTTP deployments, `Secure=false` may be required for compatibility
+Users sign in again after upgrading from signed password cookies or after a
+proxy restart. Each instance has its own sessions.
 
-## Future Considerations
-Consider using opaque session tokens instead of storing the password:
-1. Validate password against Immich
-2. Generate random session token
-3. Store token -> share key mapping server-side
-4. Cookie only contains session token
+[Session storage](../../proxy-rs/src/share/sessions.rs) ·
+[Password endpoint](../../proxy-rs/src/share/read.rs)

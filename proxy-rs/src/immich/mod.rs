@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
 };
 
@@ -12,15 +12,19 @@ use reqwest::{Body, Client, RequestBuilder};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
+mod authorization;
 pub(crate) mod model;
 mod timeline;
 use crate::{error, share::Credentials};
+use authorization::{AccessChange, GrantCheck};
+pub(crate) use authorization::{CheckedShare, RejectedShare, Revocation};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApiError {
     Password,
     Forbidden,
     Link,
+    Expired,
     Asset,
     Unavailable,
     Internal,
@@ -31,7 +35,7 @@ impl ApiError {
         match self {
             Self::Password => crate::json(401, &json!({"passwordRequired":true})),
             Self::Forbidden => error(403, "Access denied"),
-            Self::Link => error(404, "Shared link not found or expired"),
+            Self::Link | Self::Expired => error(404, "Shared link not found or expired"),
             Self::Asset => error(404, "Asset not found"),
             Self::Unavailable => error(502, "Unable to reach Immich upstream"),
             Self::Internal => error(500, "Internal server error"),
@@ -82,27 +86,108 @@ const MEDIA_GRANT_TTL: Duration = Duration::from_secs(300);
 const MAX_MEDIA_GRANTS: usize = 1024;
 
 struct MediaGrant {
+    checked_at: Instant,
     until: Instant,
     login: Option<Login>,
 }
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct GrantKey {
+    link: [u8; 32],
+    password: Option<[u8; 32]>,
+}
+
 #[derive(Default)]
-struct MediaGrants(Mutex<HashMap<[u8; 32], MediaGrant>>);
+struct GrantState {
+    revisions: HashMap<GrantKey, PendingCheck>,
+    entries: HashMap<GrantKey, MediaGrant>,
+}
+
+struct PendingCheck {
+    revision: Weak<()>,
+    invalidated_at: Option<Instant>,
+}
+
+impl PendingCheck {
+    fn invalidate(&mut self, checked_at: Instant) {
+        self.invalidated_at = Some(
+            self.invalidated_at
+                .map_or(checked_at, |at| at.max(checked_at)),
+        );
+    }
+}
+
+impl GrantState {
+    fn current(&self, check: &GrantCheck) -> bool {
+        check.revision.as_ref().is_some_and(|revision| {
+            self.revisions.get(&check.key).is_some_and(|current| {
+                current.revision.ptr_eq(&Arc::downgrade(revision))
+                    && current.invalidated_at.is_none_or(|at| check.started > at)
+            })
+        })
+    }
+}
+
+#[derive(Default)]
+struct MediaGrants(Mutex<GrantState>);
 
 impl MediaGrants {
-    fn key(c: &Credentials) -> [u8; 32] {
+    fn link_hasher(c: &Credentials) -> Sha256 {
         let mut hash = Sha256::new();
         hash.update([u8::from(c.slug)]);
         hash.update(c.key.len().to_be_bytes());
         hash.update(c.key.as_bytes());
-        hash.update(c.password.as_bytes());
-        hash.finalize().into()
+        hash
+    }
+
+    fn key(c: &Credentials) -> GrantKey {
+        let hash = Self::link_hasher(c);
+        GrantKey {
+            link: hash.clone().finalize().into(),
+            password: (!c.password.is_empty())
+                .then(|| hash.chain_update(c.password.as_bytes()).finalize().into()),
+        }
+    }
+
+    fn checkpoint(&self, c: &Credentials, started: Instant) -> GrantCheck {
+        let key = Self::key(c);
+        let mut state = self.0.lock().unwrap();
+        let revisions = &mut state.revisions;
+        if let Some(revision) = revisions
+            .get(&key)
+            .and_then(|pending| pending.revision.upgrade())
+        {
+            return GrantCheck {
+                started,
+                key,
+                revision: Some(revision),
+            };
+        }
+        if revisions.len() >= MAX_MEDIA_GRANTS {
+            revisions.retain(|_, pending| pending.revision.strong_count() > 0);
+        }
+        let revision = (revisions.len() < MAX_MEDIA_GRANTS).then(|| {
+            let revision = Arc::new(());
+            revisions.insert(
+                key,
+                PendingCheck {
+                    revision: Arc::downgrade(&revision),
+                    invalidated_at: None,
+                },
+            );
+            revision
+        });
+        GrantCheck {
+            started,
+            key,
+            revision,
+        }
     }
 
     fn lookup(&self, c: &Credentials, now: Instant) -> bool {
         let key = Self::key(c);
-        let map = self.0.lock().unwrap();
-        let Some(grant) = map.get(&key) else {
+        let state = self.0.lock().unwrap();
+        let Some(grant) = state.entries.get(&key) else {
             return false;
         };
         if now >= grant.until {
@@ -114,10 +199,20 @@ impl MediaGrants {
         true
     }
 
-    fn remember(&self, c: &Credentials, ttl: Duration, now: Instant) {
-        let until = now + ttl.min(MEDIA_GRANT_TTL);
+    fn remember(&self, c: &Credentials, ttl: Duration, check: &GrantCheck, now: Instant) {
+        let until = check.started + ttl.min(MEDIA_GRANT_TTL);
         let key = Self::key(c);
-        let mut map = self.0.lock().unwrap();
+        let mut state = self.0.lock().unwrap();
+        if !state.current(check)
+            || until <= now
+            || state
+                .entries
+                .get(&key)
+                .is_some_and(|grant| grant.checked_at > check.started)
+        {
+            return;
+        }
+        let map = &mut state.entries;
         if map.len() >= MAX_MEDIA_GRANTS && !map.contains_key(&key) {
             map.retain(|_, grant| grant.until > now);
         }
@@ -125,6 +220,7 @@ impl MediaGrants {
             map.insert(
                 key,
                 MediaGrant {
+                    checked_at: check.started,
                     until,
                     login: c.login.get().cloned(),
                 },
@@ -132,9 +228,43 @@ impl MediaGrants {
         }
     }
 
-    fn forget(&self, c: &Credentials) {
+    fn invalidate(
+        &self,
+        c: &Credentials,
+        revocation: Revocation,
+        checked_at: Instant,
+    ) -> MutexGuard<'_, GrantState> {
         let key = Self::key(c);
-        self.0.lock().unwrap().remove(&key);
+        let mut state = self.0.lock().unwrap();
+        match revocation {
+            Revocation::MediaGrant | Revocation::Credential => {
+                if let Some(pending) = state.revisions.get_mut(&key) {
+                    pending.invalidate(checked_at);
+                }
+                if state
+                    .entries
+                    .get(&key)
+                    .is_some_and(|grant| grant.checked_at <= checked_at)
+                {
+                    state.entries.remove(&key);
+                }
+            }
+            Revocation::ProtectedLink | Revocation::Link => {
+                let affects = |candidate: &GrantKey| {
+                    candidate.link == key.link
+                        && (matches!(revocation, Revocation::Link) || candidate.password.is_some())
+                };
+                for (candidate, pending) in &mut state.revisions {
+                    if affects(candidate) {
+                        pending.invalidate(checked_at);
+                    }
+                }
+                state.entries.retain(|candidate, grant| {
+                    grant.checked_at > checked_at || !affects(candidate)
+                });
+            }
+        }
+        state
     }
 }
 
@@ -275,15 +405,23 @@ impl Upstream {
         .await
     }
 
-    async fn login_state(&self, c: &Credentials) -> Login {
-        c.login.get_or_init(|| self.authenticate(c)).await.clone()
+    async fn login_state(&self, c: &Credentials) -> Result<Login, ApiError> {
+        c.login
+            .get_or_try_init(|| self.authenticate(c))
+            .await
+            .cloned()
     }
 
-    async fn authenticate(&self, c: &Credentials) -> Login {
-        let Ok(response) = self.login(c, &c.password).await else {
-            return Login::default();
-        };
+    async fn authenticate(&self, c: &Credentials) -> Result<Login, ApiError> {
+        let response = self
+            .login(c, &c.password)
+            .await
+            .map_err(|_| ApiError::Unavailable)?;
         let mut state = Login::default();
+        if response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS
+        {
+            return Err(ApiError::Unavailable);
+        }
         match response.status().as_u16() {
             200 | 201 => {
                 let token = response
@@ -301,10 +439,13 @@ impl Upstream {
                     HeaderValue::from_str(&format!("immich_shared_link_token={t}")).ok()
                 });
             }
-            400 => state.public = true,
+            400 => {
+                let message = response.text().await.map_err(|_| ApiError::Unavailable)?;
+                state.public = ShareReadError::is_stale_password(&message.to_ascii_lowercase());
+            }
             _ => (),
         }
-        state
+        Ok(state)
     }
 
     pub async fn supports_login(&self, c: &Credentials) -> bool {
@@ -340,7 +481,7 @@ impl Upstream {
             headers.remove(name);
         }
         if !c.password.is_empty()
-            && let Some(token) = self.login_state(c).await.token
+            && let Some(token) = self.login_state(c).await?.token
         {
             headers.insert(header::COOKIE, token);
         }
@@ -469,7 +610,8 @@ impl Upstream {
         }
         Err(match status {
             StatusCode::FORBIDDEN => ApiError::Forbidden,
-            StatusCode::GONE | StatusCode::NOT_FOUND => ApiError::Link,
+            StatusCode::GONE => ApiError::Expired,
+            StatusCode::NOT_FOUND => ApiError::Link,
             StatusCode::UNAUTHORIZED
                 if [
                     "invalid share key",
@@ -490,37 +632,67 @@ impl Upstream {
     pub(crate) async fn load(
         &self,
         c: &Credentials,
-    ) -> Result<(model::SharedLink, Credentials, bool), ApiError> {
-        let (response, creds, dropped) = self.link_response(c).await?;
-        let link = model::decode(response.json().await.map_err(|_| ApiError::Internal)?)?;
-        Ok((link, creds, dropped))
+    ) -> Result<CheckedShare<model::SharedLink>, RejectedShare> {
+        let access = self.link_response(c).await?;
+        let link: model::SharedLink = model::decode(
+            access
+                .resource
+                .json()
+                .await
+                .map_err(|_| ApiError::Internal)?,
+        )?;
+        let change = if link.expired() {
+            AccessChange::Expired
+        } else {
+            access.change
+        };
+        Ok(CheckedShare {
+            resource: link,
+            credentials: access.credentials,
+            change,
+            check: access.check,
+        })
     }
 
     async fn link_response(
         &self,
         c: &Credentials,
-    ) -> Result<(reqwest::Response, Credentials, bool), ApiError> {
+    ) -> Result<CheckedShare<reqwest::Response>, RejectedShare> {
+        let check = self.media_grants.checkpoint(c, c.checked_at());
         match self.fetch_link(c).await {
             Ok(link) => {
-                let dropped = !c.password.is_empty() && self.login_state(c).await.public;
-                Ok((
-                    link,
-                    if dropped {
-                        c.without_password()
-                    } else {
-                        c.clone()
-                    },
-                    dropped,
-                ))
+                let (resource, credentials, change) = if c.password.is_empty() {
+                    (link, c.clone(), AccessChange::NowPublic)
+                } else if self.login_state(c).await?.public {
+                    let anonymous = c.without_password();
+                    match self.fetch_link(&anonymous).await {
+                        Ok(public_link) => (public_link, anonymous, AccessChange::NowPublic),
+                        Err(_) => (link, c.clone(), AccessChange::Unchanged),
+                    }
+                } else {
+                    (link, c.clone(), AccessChange::Unchanged)
+                };
+                Ok(CheckedShare {
+                    resource,
+                    credentials,
+                    change,
+                    check,
+                })
             }
-            Err(ShareReadError::Upstream(error)) => Err(error),
+            Err(ShareReadError::Upstream(error)) => Err(error.into()),
             Err(ShareReadError::StalePassword) => {
                 let clean = c.without_password();
                 let link = self
                     .fetch_link(&clean)
                     .await
-                    .map_err(ShareReadError::into_api_error)?;
-                Ok((link, clean, true))
+                    .map_err(ShareReadError::into_api_error)
+                    .map_err(RejectedShare::from_anonymous)?;
+                Ok(CheckedShare {
+                    resource: link,
+                    credentials: clean,
+                    change: AccessChange::NowPublic,
+                    check,
+                })
             }
         }
     }
@@ -528,35 +700,77 @@ impl Upstream {
     pub(crate) async fn check_access(
         &self,
         c: &Credentials,
-    ) -> Result<(MediaAccess, Credentials, bool), ApiError> {
-        let checked = Instant::now();
-        let result = async {
-            let (response, credentials, dropped) = self.link_response(c).await?;
-            let access: MediaAccess = response.json().await.map_err(|_| ApiError::Internal)?;
-            let ttl = access.ttl()?;
-            self.media_grants.remember(&credentials, ttl, checked);
-            Ok((access, credentials, dropped))
-        }
-        .await;
-        if result.is_err() {
-            self.media_grants.forget(c);
-        }
-        result
-    }
-
-    pub(crate) fn remember_link(&self, c: &Credentials, link: &model::SharedLink) {
-        if let Some(ttl) = link.remaining_access(MEDIA_GRANT_TTL) {
-            self.media_grants.remember(c, ttl, Instant::now());
-        }
-    }
-
-    pub async fn authorize(&self, c: &Credentials) -> Result<(Credentials, bool), ApiError> {
-        if self.media_grants.lookup(c, Instant::now()) {
-            return Ok((c.clone(), false));
-        }
-        self.check_access(c)
+    ) -> Result<CheckedShare<MediaAccess>, RejectedShare> {
+        let access = self.link_response(c).await?;
+        let resource: MediaAccess = access
+            .resource
+            .json()
             .await
-            .map(|(_, creds, dropped)| (creds, dropped))
+            .map_err(|_| ApiError::Internal)?;
+        let ttl = resource.ttl()?;
+        self.media_grants
+            .remember(&access.credentials, ttl, &access.check, Instant::now());
+        Ok(CheckedShare {
+            resource,
+            credentials: access.credentials,
+            change: access.change,
+            check: access.check,
+        })
+    }
+
+    pub(crate) fn remember_link(&self, access: &CheckedShare<model::SharedLink>) {
+        if let Some(ttl) = access.resource.remaining_access(MEDIA_GRANT_TTL) {
+            self.media_grants
+                .remember(&access.credentials, ttl, &access.check, Instant::now());
+        }
+    }
+
+    pub(crate) fn invalidate_media(
+        &self,
+        c: &Credentials,
+        revocation: Revocation,
+        checked_at: Instant,
+        invalidate_sessions: impl FnOnce(),
+    ) {
+        let _grants = self.media_grants.invalidate(c, revocation, checked_at);
+        invalidate_sessions();
+    }
+
+    pub(crate) fn with_current_check<T, R>(
+        &self,
+        access: &CheckedShare<T>,
+        action: impl FnOnce(Instant) -> R,
+    ) -> Option<R> {
+        access.check.revision.as_ref()?;
+        let state = self.media_grants.0.lock().unwrap();
+        state
+            .current(&access.check)
+            .then(|| action(access.check.started))
+    }
+
+    pub(crate) async fn authorize(
+        &self,
+        c: &Credentials,
+    ) -> Result<CheckedShare<()>, RejectedShare> {
+        let now = Instant::now();
+        if self.media_grants.lookup(c, now) {
+            return Ok(CheckedShare {
+                resource: (),
+                credentials: c.clone(),
+                change: AccessChange::Unchanged,
+                check: GrantCheck {
+                    started: now,
+                    key: MediaGrants::key(c),
+                    revision: None,
+                },
+            });
+        }
+        self.check_access(c).await.map(|access| CheckedShare {
+            resource: (),
+            credentials: access.credentials,
+            change: access.change,
+            check: access.check,
+        })
     }
 }
 
@@ -586,7 +800,7 @@ mod tests {
             password: "one".into(),
             ..Default::default()
         };
-        grants.remember(&c, HOUR, now);
+        grants.remember(&c, HOUR, &grants.checkpoint(&c, now), now);
         assert!(grants.lookup(&c, now + MEDIA_GRANT_TTL - Duration::from_secs(1)));
         assert!(!grants.lookup(&c, now + MEDIA_GRANT_TTL));
         assert!(!grants.lookup(
@@ -604,8 +818,118 @@ mod tests {
             now
         ));
         assert!(!grants.lookup(&c.without_password(), now));
-        grants.remember(&c, Duration::from_secs(2), now);
+        grants.remember(&c, Duration::from_secs(2), &grants.checkpoint(&c, now), now);
         assert!(!grants.lookup(&c, now + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn public_transition_discards_protected_grants_without_restoring_inflight_checks() {
+        let grants = MediaGrants::default();
+        let now = Instant::now();
+        let old = Credentials {
+            key: "shared".into(),
+            password: "old".into(),
+            ..Default::default()
+        };
+        let other_password = Credentials {
+            password: "other".into(),
+            ..old.clone()
+        };
+        let public = old.without_password();
+        let other_link = Credentials {
+            key: "elsewhere".into(),
+            ..old.clone()
+        };
+        let inflight = grants.checkpoint(&old, now);
+        let unrelated = grants.checkpoint(&other_link, now);
+        for credentials in [&old, &other_password, &public] {
+            grants.remember(credentials, HOUR, &grants.checkpoint(credentials, now), now);
+        }
+
+        drop(grants.invalidate(&old, Revocation::Credential, now));
+        assert!(!grants.lookup(&old, now));
+        assert!(grants.lookup(&other_password, now));
+
+        drop(grants.invalidate(&old, Revocation::ProtectedLink, now));
+        assert!(!grants.lookup(&other_password, now));
+        assert!(grants.lookup(&public, now));
+        grants.remember(&other_link, HOUR, &unrelated, now);
+        assert!(grants.lookup(&other_link, now));
+
+        grants.remember(&old, HOUR, &inflight, now);
+        assert!(!grants.lookup(&old, now));
+        let confirmed_at = now + Duration::from_secs(1);
+        grants.remember(
+            &old,
+            HOUR,
+            &grants.checkpoint(&old, confirmed_at),
+            confirmed_at,
+        );
+        assert!(grants.lookup(&old, confirmed_at));
+
+        drop(grants.invalidate(&public, Revocation::Link, confirmed_at));
+        assert!(!grants.lookup(&old, confirmed_at));
+        assert!(!grants.lookup(&public, now));
+        assert!(grants.lookup(&other_link, now));
+    }
+
+    #[test]
+    fn older_outcomes_keep_grants_confirmed_by_a_newer_check() {
+        let grants = MediaGrants::default();
+        let denied_at = Instant::now();
+        let confirmed_at = denied_at + Duration::from_secs(1);
+        let c = Credentials {
+            key: "shared".into(),
+            password: "pass".into(),
+            ..Default::default()
+        };
+        let older = grants.checkpoint(&c, denied_at);
+        grants.remember(&c, HOUR, &grants.checkpoint(&c, confirmed_at), confirmed_at);
+        grants.remember(&c, Duration::from_secs(10), &older, confirmed_at);
+        for scope in [
+            Revocation::Credential,
+            Revocation::MediaGrant,
+            Revocation::Link,
+        ] {
+            drop(grants.invalidate(&c, scope, denied_at));
+            assert!(grants.lookup(&c, confirmed_at + Duration::from_secs(10)));
+        }
+    }
+
+    #[test]
+    fn a_revoked_check_cannot_start_a_session() {
+        let upstream = Upstream::new("http://127.0.0.1:1").unwrap();
+        let now = Instant::now();
+        let credentials = Credentials {
+            key: "shared".into(),
+            password: "pass".into(),
+            ..Default::default()
+        };
+        let checked = CheckedShare {
+            resource: model::SharedLink::default(),
+            check: upstream.media_grants.checkpoint(&credentials, now),
+            credentials,
+            change: AccessChange::Unchanged,
+        };
+        assert_eq!(
+            upstream.with_current_check(&checked, |started| started),
+            Some(now)
+        );
+        let confirmed_at = now + Duration::from_secs(1);
+        let fresh = CheckedShare {
+            resource: model::SharedLink::default(),
+            check: upstream
+                .media_grants
+                .checkpoint(&checked.credentials, confirmed_at),
+            credentials: checked.credentials.clone(),
+            change: AccessChange::Unchanged,
+        };
+        upstream.invalidate_media(&checked.credentials, Revocation::Link, now, || {});
+        assert!(upstream.with_current_check(&checked, |_| ()).is_none());
+        assert_eq!(
+            upstream.with_current_check(&fresh, |started| started),
+            Some(confirmed_at)
+        );
     }
 
     #[tokio::test]
@@ -786,8 +1110,9 @@ mod tests {
             };
             let result = upstream.load(&creds).await;
             if retry {
-                let (_, effective, clear_cookie) = result.unwrap();
-                assert!(effective.password.is_empty() && clear_cookie);
+                let access = result.unwrap();
+                assert!(access.credentials.password.is_empty());
+                assert_eq!(access.change, AccessChange::NowPublic);
                 assert_eq!(*calls.lock().unwrap(), [true, false]);
             } else {
                 assert!(result.is_err());

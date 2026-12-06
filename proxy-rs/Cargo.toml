@@ -10,8 +10,8 @@ axum = "0.8"
 base64 = "0.23"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
+digest = { version = "0.10", features = ["mac"] }
 futures-util = "0.3"
-hmac = "0.12"
 http = "1"
 http-body = "1"
 http-body-util = "0.1"

@@ -1,6 +1,7 @@
 use crate::share::Credentials;
+use digest::CtOutput;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256, digest::CtOutput};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex};
 use tempfile::TempPath;

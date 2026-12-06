@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import threading
@@ -50,6 +51,9 @@ def request(port, method, path, body=None, headers=None):
 def comparable(reply, method, job_id=None, terminal=None):
     h = reply.headers.copy()
     body = reply.body
+    if "set-cookie" in h:
+        h["set-cookie"] = re.sub(r"^immich-share-(?:password|session)=[^;]+",
+                                 "share-session=<session>", h["set-cookie"])
     if "last-modified" in h:
         parsedate_to_datetime(h["last-modified"])
         if h.get("content-type") == "application/zip":

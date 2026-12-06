@@ -17,7 +17,6 @@ security:
   allowed_origins:
     - "https://photos.example.com"
   enable_hsts: false
-  cookie_secret: "replace-with-openssl-rand-hex-32"
   hotlink_protection: false
   trust_proxy_headers: true
   force_secure_cookies: true

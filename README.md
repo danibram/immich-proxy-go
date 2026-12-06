@@ -67,7 +67,7 @@ Custom slugs are configured in Immich when creating a shared link. They provide 
 ### Security
 
 - **Rate limiting** - Configurable per-IP rate limits
-- **Password protection** - Signed cookies for password-protected links
+- **Password protection** - Server-side sessions for password-protected links
 - **Security headers** - CSP, X-Frame-Options, HSTS, and more
 - **Input validation** - UUID validation, share key validation
 - **CORS configuration** - Explicit origin allowlist
@@ -131,7 +131,6 @@ security:
   allowed_origins:             # CORS allowed origins
     - "https://photos.example.com"
   enable_hsts: false           # Enable HSTS header
-  cookie_secret: ""            # Secret for signing cookies (auto-generated if empty)
   hotlink_protection: false    # Block direct URL access to API
 
 # Optional PostHog (disabled by default — see docs/specs/config.md)
@@ -163,7 +162,6 @@ IPP_PORT=3000
 PUBLIC_BASE_URL=https://photos.example.com
 IPP_SECURITY_ALLOWED_ORIGINS=https://photos.example.com
 IPP_SECURITY_RATE_LIMIT=100
-IPP_COOKIE_SECRET=your-secret-here
 ```
 
 PostHog is configured in `config.yaml` only (see `analytics.posthog` in the example above).
@@ -212,7 +210,7 @@ This proxy implements multiple security layers:
 | Rate Limiting | Token bucket per IP (configurable) |
 | Security Headers | CSP, X-Frame-Options, HSTS, etc. |
 | Input Validation | UUID format, share key format, thumbnail size |
-| Signed Cookies | HMAC-SHA256 signed password cookies |
+| Share sessions | Random session IDs scoped to one link, with server-side expiry |
 | CORS | Explicit origin allowlist |
 | Header Filtering | Whitelist for proxied response headers |
 | Upload Validation | Content-type validation (image/*, video/*) |
@@ -230,7 +228,7 @@ Internet → Caddy/Traefik/Nginx → immich-public-proxy → Immich
 ```
 
 - Configure `allowed_origins` for your domain
-- Set `cookie_secret` for persistent sessions
+- Restarting the proxy ends active share sessions
 - Enable HSTS at proxy level or set `enable_hsts: true`
 
 See [Deployment Guide](docs/specs/deployment.md) for full configuration examples.

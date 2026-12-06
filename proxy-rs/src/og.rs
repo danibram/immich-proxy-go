@@ -82,9 +82,10 @@ pub async fn head(
     uri: &axum::http::Uri,
     headers: &HeaderMap,
 ) -> String {
-    let Ok((link, _, _)) = app.upstream.load(c).await else {
+    let Ok(access) = app.load_share(c).await else {
         return String::new();
     };
+    let link = access.resource;
     if link.expired() {
         return String::new();
     }

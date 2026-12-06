@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.22.0] - 2026-12-06
+
+### Security
+
+- Password-protected shares now use a random session ID in the browser. The proxy keeps the password in memory and expires the session at the earlier of the session limit and the share's expiry.
+- Immich authorization checks coordinate session and media permission revocation. A delayed result can no longer replace a newer authorization decision. Temporary login errors and access errors from media storage preserve existing share sessions.
+- The proxy caps browser caching of thumbnails served with a session cookie at the session deadline.
+
+### Upgrading
+
+- Visitors with an open session will need to enter the album password again. Sessions live in one proxy process and expire when it restarts.
+- The proxy ignores `security.cookie_secret`, `IPP_COOKIE_SECRET`, and `COOKIE_SECRET`. Remove those settings after upgrading all instances.
+
 ## [1.21.0] - 2026-12-03
 
 ### Gardening

@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 import scenarios as cases
-from runtime import serve
+from runtime import request, serve
 
 
 def difference(left, right, path="response"):
@@ -34,8 +34,12 @@ def main():
     )
     parser.add_argument("--server", required=True, type=Path, help="Rust binary under test")
     parser.add_argument("--reference", type=Path, help="Released Rust binary to compare")
+    parser.add_argument("--legacy-reference-cookies", action="store_true",
+                        help="The reference binary still uses signed password cookies")
     parser.add_argument("--matrix", type=Path, help="Write the result for each case as TSV")
     args = parser.parse_args()
+    if args.legacy_reference_cookies and not args.reference:
+        parser.error("--legacy-reference-cookies requires --reference")
     binaries = {"candidate": args.server.resolve()}
     if args.reference:
         binaries["reference"] = args.reference.resolve()
@@ -56,7 +60,8 @@ def main():
                     for name, binary in binaries.items():
                         work = Path(directory) / f"{version}-{profile}-{name}"
                         server = stack.enter_context(serve(binary, work, version, profile))
-                        peers[name] = cases.Run(server, "share", observations[name])
+                        peers[name] = cases.Run(server, "share", observations[name],
+                                                name == "reference" and args.legacy_reference_cookies)
                     cookies = {}
                     for prefix in ("share", "s"):
                         for name, peer in peers.items():
@@ -83,6 +88,9 @@ def main():
                                 for case in (cases.read, cases.access, cases.media, cases.cache, cases.shell, cases.transfers, cases.chunks):
                                     group(case.__name__, lambda: case(peer))
                                 cookies[name] = group("password", lambda: cases.password(peer))
+                                if cookies[name] and not peer.legacy_sessions:
+                                    cookies[name] = group("session isolation",
+                                                          lambda: cases.session_isolation(peer, cookies[name]))
                                 for share in ("busy", "retry", "failed"):
                                     group("ZIP " + share, lambda: cases.download(peer, share))
                             elif profile == "restricted":
@@ -104,8 +112,17 @@ def main():
                                 try:
                                     if not cookies[other]:
                                         raise AssertionError(f"{other} did not issue a usable cookie")
-                                    peer.call("unlock with other cookie", "GET", peer.base("locked") + cases.ME,
-                                              200, headers=cookies[other])
+                                    reply = request(peer.port, "GET", peer.base("locked") + cases.ME,
+                                                    headers=cookies[other])
+                                    cases.expect(reply.status, 401)
+                                    cases.expect(reply.json(), {"passwordRequired": True})
+                                    cookies_cleared = (name == "candidate" and args.legacy_reference_cookies)
+                                    observed = reply.headers.get("set-cookie")
+                                    if cookies_cleared:
+                                        cases.expect(observed.startswith("immich-share-password=;"), True)
+                                        cases.expect("Max-Age=0" in observed, True)
+                                    else:
+                                        cases.expect(observed, None)
                                     results[key][name] = "pass"
                                 except Exception as exc:
                                     results[key][name] = str(exc)
@@ -113,7 +130,10 @@ def main():
     rows = []
     for key, verdict in results.items():
         parity = "pending"
-        if len(binaries) == 2:
+        deliberate_session_change = key[-1] == "cookie exchange" or (
+            key[-1] == "session isolation" and args.legacy_reference_cookies
+        )
+        if len(binaries) == 2 and not deliberate_session_change:
             parity = "equal"
             names = {name: {n: v for (ctx, n), v in data.items() if ctx == key}
                      for name, data in observations.items()}

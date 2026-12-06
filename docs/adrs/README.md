@@ -21,7 +21,7 @@ An ADR is a document that captures an important architectural decision made alon
 | [003](003-rate-limiting.md) | Rate Limiting Implementation | Accepted |
 | [004](004-input-validation.md) | Input Validation Strategy | Accepted |
 | [005](005-cors-configuration.md) | CORS Configuration | Accepted |
-| [006](006-cookie-signing.md) | Signed Password Cookies | Accepted |
+| [006](006-cookie-signing.md) | Share sessions | Accepted |
 | [007](007-proxy-headers.md) | Proxy Response Header Handling | Accepted |
 | [008](008-idor-protection.md) | IDOR Protection Strategy | Accepted (Revised) |
 | [009](009-bulk-download-zip.md) | Bulk Download as ZIP | Accepted |

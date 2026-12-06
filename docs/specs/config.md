@@ -33,7 +33,6 @@ security:
   max_chunked_upload_size: 2048  # MB, largest chunked file
   allowed_origins: ["https://photos.example.com"]
   enable_hsts: false
-  cookie_secret: ""
 ```
 
 ## Configuration Options
@@ -88,7 +87,6 @@ Proxy config does not include a global `allow_upload` switch; `security.max_uplo
 | `security.max_upload_size` | int | `100` | `IPP_SECURITY_MAX_UPLOAD_SIZE` | Max upload size in MB |
 | `security.allowed_origins` | []string | `[]` | `IPP_SECURITY_ALLOWED_ORIGINS` | CORS allowed origins |
 | `security.enable_hsts` | bool | `false` | `IPP_SECURITY_ENABLE_HSTS` | Enable HSTS header |
-| `security.cookie_secret` | string | `""` | `IPP_COOKIE_SECRET`, `COOKIE_SECRET` | Secret for signing cookies |
 | `security.hotlink_protection` | bool | `false` | `IPP_SECURITY_HOTLINK_PROTECTION` | Block direct API access (must come from web app) |
 | `security.trust_proxy_headers` | bool | `false` | `IPP_SECURITY_TRUST_PROXY_HEADERS` | Trust X-Forwarded-* headers (only behind trusted reverse proxy) |
 | `security.force_secure_cookies` | bool | `false` | `IPP_SECURITY_FORCE_SECURE_COOKIES` | Always mark auth cookies as `Secure` |
@@ -134,7 +132,6 @@ export PUBLIC_BASE_URL="https://photos.example.com"
 # Nested config (replace . with _)
 export IPP_SECURITY_RATE_LIMIT="100"
 export IPP_SECURITY_ALLOWED_ORIGINS="https://example.com,https://www.example.com"
-export IPP_COOKIE_SECRET="your-32-byte-hex-secret"
 export IPP_OPTIONS_MAX_DOWNLOAD_QUALITY="fullsize"
 export IPP_OPTIONS_MAX_ZOOM_QUALITY="fullsize"
 export IPP_SECURITY_TRUST_PROXY_HEADERS="true"
@@ -197,15 +194,16 @@ Events are aggregated only (no share keys, filenames, or album titles).
 
 **Feature flags** (examples in PostHog): `upload-ui` hides the upload button when off.
 
+Older deployments can keep `security.cookie_secret`, `IPP_COOKIE_SECRET` or
+`COOKIE_SECRET` during migration. The proxy now stores sessions in memory and
+ignores these settings.
+
 ## Production Recommendations
 
 ```yaml
 security:
   # Always set allowed origins in production
   allowed_origins: ["https://your-domain.com"]
-
-  # Generate with: openssl rand -hex 32
-  cookie_secret: "your-64-char-hex-string"
 
   # Enable if always serving over HTTPS (or configure in reverse proxy)
   enable_hsts: true

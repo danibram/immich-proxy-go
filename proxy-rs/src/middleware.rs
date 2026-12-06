@@ -116,11 +116,11 @@ pub fn share_headers(headers: &mut HeaderMap) {
         "x-robots-tag",
         HeaderValue::from_static("noindex, nofollow"),
     );
-    let cache = headers
-        .entry(header::CACHE_CONTROL)
-        .or_insert(HeaderValue::from_static(
-            "no-cache, no-store, must-revalidate, max-age=0",
-        ));
+    let no_store = HeaderValue::from_static("no-cache, no-store, must-revalidate, max-age=0");
+    if headers.contains_key(header::SET_COOKIE) {
+        headers.insert(header::CACHE_CONTROL, no_store.clone());
+    }
+    let cache = headers.entry(header::CACHE_CONTROL).or_insert(no_store);
     if cache
         .as_bytes()
         .split(|b| *b == b',')

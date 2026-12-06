@@ -57,7 +57,6 @@ pub struct SecurityConfig {
     pub max_upload_size: i64,
     pub allowed_origins: Vec<String>,
     pub enable_hsts: bool,
-    pub cookie_secret: String,
     pub hotlink_protection: bool,
     pub trust_proxy_headers: bool,
     pub force_secure_cookies: bool,
@@ -119,7 +118,7 @@ fn defaults() -> Value {
         },
         "security": {
             "rate_limit": 1000, "password_rate_limit": 5, "max_upload_size": 100,
-            "allowed_origins": [], "enable_hsts": false, "cookie_secret": "",
+            "allowed_origins": [], "enable_hsts": false,
             "hotlink_protection": false, "trust_proxy_headers": false, "force_secure_cookies": false,
             "max_concurrent_download_jobs": 5, "chunked_upload_enabled": true,
             "upload_chunk_size": 50, "max_chunked_upload_size": 2048, "upload_spool_dir": "",
@@ -254,7 +253,6 @@ fn overlay(
             "immich.url" => &["IMMICH_URL"],
             "proxy.port" => &["IPP_PORT", "PORT"],
             "proxy.public_url" => &["PUBLIC_BASE_URL", "PUBLIC_URL"],
-            "security.cookie_secret" => &["IPP_COOKIE_SECRET", "COOKIE_SECRET"],
             _ => &[],
         };
         if let Some(raw) = std::iter::once(name.as_str())

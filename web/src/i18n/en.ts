@@ -185,7 +185,7 @@ export const en = {
         },
         {
           title: 'Password-protected links',
-          body: 'HMAC-SHA256 signed cookies keep protected albums sealed between visits.',
+          body: 'The proxy verifies the password and creates a short-lived session for that link.',
         },
         {
           title: 'CORS & hotlink protection',
