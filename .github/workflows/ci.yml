@@ -12,14 +12,14 @@ jobs:
       RUSTUP_TOOLCHAIN: 1.91.0
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
       - run: cargo fmt --manifest-path proxy-rs/Cargo.toml --check
       - run: cargo clippy --manifest-path proxy-rs/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo test --manifest-path proxy-rs/Cargo.toml --locked
       - run: cargo build --manifest-path proxy-rs/Cargo.toml --locked
       - name: Check out the Rust HTTP reference from v1.20.0
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: 949906d8588294dca8ff91a2a3b9150ea3bbfef9
           path: reference
@@ -37,7 +37,7 @@ jobs:
         working-directory: web
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Node
         uses: actions/setup-node@v7
