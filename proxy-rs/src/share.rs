@@ -1,211 +1,178 @@
 mod credentials;
+mod grants;
 pub(crate) mod media;
+mod policy;
 pub(crate) mod read;
-pub(crate) mod sessions;
+mod sessions;
 
-pub(crate) use credentials::Credentials;
+pub(crate) use credentials::{Credentials, ShareOwner, ShareRef};
+pub(crate) use policy::LinkOperation;
+use policy::{AuthorizedLink, LinkPolicy};
 
-use std::{
-    future::Future,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use crate::{
-    App, AppState,
-    config::OptionsConfig,
-    error,
-    immich::{ApiError, CheckedShare, MediaAccess, RejectedShare, Revocation, model::SharedLink},
+    AppState, error,
+    immich::{ApiError, CheckedShare, MediaAccess, RejectedShare, Revocation, UpstreamAccess},
 };
 use axum::{http::HeaderValue, response::Response};
-use sessions::StartError;
+use grants::{GrantCheck, MEDIA_GRANT_TTL, MediaGrants};
+use sessions::{MAX_AGE, Sessions, StartError};
 
-impl AppState {
-    pub(crate) async fn load_share(
+#[derive(Default)]
+pub(crate) struct ShareAccess {
+    pub(crate) sessions: Sessions,
+    grants: MediaGrants,
+}
+
+impl ShareAccess {
+    fn checkpoint(&self, credentials: &Credentials) -> GrantCheck {
+        self.grants
+            .checkpoint(credentials.upstream(), credentials.started)
+    }
+
+    fn reconcile<T>(
         &self,
         credentials: &Credentials,
-    ) -> Result<CheckedShare<SharedLink>, ApiError> {
-        self.reconcile_access(credentials, self.upstream.load(credentials))
-            .await
+        check: &GrantCheck,
+        outcome: Result<CheckedShare<T>, RejectedShare>,
+        grant_ttl: impl FnOnce(&T) -> Result<Option<Duration>, ApiError>,
+    ) -> Result<CheckedShare<T>, ApiError> {
+        let outcome = outcome.and_then(|access| {
+            if let Some(ttl) = grant_ttl(&access.resource)? {
+                self.grants
+                    .remember(&access.credentials, ttl, check, Instant::now());
+            }
+            Ok(access)
+        });
+        if let Some(revocation) = Revocation::for_outcome(&outcome) {
+            self.grants.invalidate(
+                credentials.upstream(),
+                revocation,
+                credentials.started,
+                || {
+                    self.sessions
+                        .invalidate(credentials, revocation, credentials.started);
+                },
+            );
+        } else if outcome.is_ok() {
+            self.grants.with_current(check, |authorized_at| {
+                self.sessions.confirm(credentials, authorized_at);
+            });
+        }
+        outcome.map_err(|denial| denial.error)
+    }
+}
+
+impl AppState {
+    pub(crate) async fn authorize_link(
+        &self,
+        credentials: &Credentials,
+        operation: LinkOperation,
+    ) -> Result<AuthorizedLink, Response> {
+        let options = &self.config.options;
+        operation
+            .check_configuration(options)
+            .map_err(|denial| denial.response())?;
+        let check = self.share_access.checkpoint(credentials);
+        let outcome = self.upstream.load(credentials.upstream()).await;
+        let checked = self
+            .share_access
+            .reconcile(credentials, &check, outcome, |link| {
+                let ttl = if operation == LinkOperation::Gallery {
+                    link.remaining_access(MEDIA_GRANT_TTL)
+                } else {
+                    None
+                };
+                Ok(ttl)
+            })
+            .map_err(ApiError::response)?;
+
+        let link = checked.resource;
+        let policy = LinkPolicy::new(&link, options);
+        policy
+            .authorize(operation)
+            .map_err(|denial| denial.response())?;
+        Ok(AuthorizedLink {
+            link,
+            policy,
+            credentials: credentials.authorized(checked.credentials),
+        })
+    }
+
+    async fn check_media_access(
+        &self,
+        credentials: &Credentials,
+    ) -> Result<CheckedShare<MediaAccess>, ApiError> {
+        let check = self.share_access.checkpoint(credentials);
+        let outcome = self.upstream.check_access(credentials.upstream()).await;
+        self.share_access
+            .reconcile(credentials, &check, outcome, |access| {
+                access.remaining_access(MEDIA_GRANT_TTL).map(Some)
+            })
     }
 
     pub(super) async fn check_share(
         &self,
         credentials: &Credentials,
     ) -> Result<MediaAccess, ApiError> {
-        self.reconcile_access(credentials, self.upstream.check_access(credentials))
+        self.check_media_access(credentials)
             .await
             .map(|access| access.resource)
     }
 
-    pub(super) async fn load_gallery(
+    pub(super) async fn authorize_preview(
         &self,
         credentials: &Credentials,
-    ) -> Result<CheckedShare<SharedLink>, ApiError> {
-        self.reconcile_access(credentials, async {
-            let access = self.upstream.load(credentials).await?;
-            self.upstream.remember_link(&access);
-            Ok(access)
-        })
-        .await
-    }
-
-    fn start_share_session(
-        &self,
-        credentials: &Credentials,
-        access: &CheckedShare<SharedLink>,
-        lifetime: Duration,
-        secure: bool,
-    ) -> Result<HeaderValue, StartError> {
-        self.upstream
-            .with_current_check(access, |authorized_at| {
-                self.share_sessions
-                    .start(credentials, lifetime, secure, authorized_at)
-            })
-            .ok_or(StartError::Rotated)?
-    }
-
-    pub(super) async fn authorize_media(
-        &self,
-        credentials: &Credentials,
-    ) -> Result<Credentials, ApiError> {
-        self.reconcile_access(credentials, self.upstream.authorize(credentials))
+    ) -> Result<UpstreamAccess, ApiError> {
+        if self
+            .share_access
+            .grants
+            .lookup(credentials.upstream(), Instant::now())
+        {
+            return Ok(credentials.upstream().clone());
+        }
+        self.check_media_access(credentials)
             .await
             .map(|access| access.credentials)
     }
 
-    async fn reconcile_access<T>(
+    async fn sign_in(
         &self,
         credentials: &Credentials,
-        check: impl Future<Output = Result<CheckedShare<T>, RejectedShare>>,
-    ) -> Result<CheckedShare<T>, ApiError> {
-        let checked_at = credentials.checked_at();
-        let outcome = check.await;
-        if let Some(revocation) = Revocation::for_outcome(&outcome) {
-            self.revoke_access(credentials, revocation, checked_at);
-        } else if let Ok(access) = &outcome {
-            self.upstream.with_current_check(access, |authorized_at| {
-                self.share_sessions.confirm(credentials, authorized_at);
-            });
+        secure: bool,
+    ) -> Result<Option<HeaderValue>, Response> {
+        let state = &self.share_access;
+        let check = state.checkpoint(credentials);
+        let outcome = self.upstream.verify_password(credentials.upstream()).await;
+        let checked = state
+            .reconcile(credentials, &check, outcome, |_| Ok(None))
+            .map_err(|err| match err {
+                ApiError::Expired => error(410, "Shared link has expired"),
+                ApiError::Password => error(401, "Invalid password"),
+                _ => err.response(),
+            })?;
+        let lifetime = checked
+            .resource
+            .remaining_access(MAX_AGE)
+            .map(|ttl| ttl.min(MAX_AGE))
+            .filter(|ttl| !ttl.is_zero())
+            .ok_or_else(|| error(410, "Shared link has expired"))?;
+        if checked.credentials.password().is_empty() {
+            return Ok(None);
         }
-        outcome.map_err(|denial| denial.error)
-    }
-
-    fn revoke_access(
-        &self,
-        credentials: &Credentials,
-        revocation: Revocation,
-        checked_at: Instant,
-    ) {
-        self.upstream
-            .invalidate_media(credentials, revocation, checked_at, || {
-                self.share_sessions
-                    .invalidate(credentials, revocation, checked_at);
-            });
-    }
-}
-
-pub(crate) enum Transfer {
-    Download,
-    Upload,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum TransferDenial {
-    DownloadsDisabled,
-    LinkDisallowsDownload,
-    Expired,
-    LinkDisallowsUpload,
-}
-
-impl TransferDenial {
-    fn response(self) -> Response {
-        match self {
-            Self::DownloadsDisabled => error(403, "Downloads are disabled"),
-            Self::LinkDisallowsDownload => error(403, "Downloads are disabled for this share"),
-            Self::Expired => error(410, "Shared link has expired"),
-            Self::LinkDisallowsUpload => error(403, "Uploads are not allowed for this shared link"),
-        }
-    }
-}
-
-impl Transfer {
-    pub(crate) async fn authorize(
-        self,
-        app: &App,
-        credentials: &Credentials,
-    ) -> Result<(SharedLink, Credentials), Response> {
-        let access = app
-            .load_share(credentials)
-            .await
-            .map_err(|e| e.response())?;
-        self.check(&access.resource, &app.config.options)
-            .map_err(TransferDenial::response)?;
-        Ok((access.resource, access.credentials))
-    }
-
-    fn check(&self, link: &SharedLink, options: &OptionsConfig) -> Result<(), TransferDenial> {
-        match self {
-            Self::Download if !options.allow_download => Err(TransferDenial::DownloadsDisabled),
-            Self::Download if !link.allow_download => Err(TransferDenial::LinkDisallowsDownload),
-            _ if link.expired() => Err(TransferDenial::Expired),
-            Self::Upload if !link.allow_upload => Err(TransferDenial::LinkDisallowsUpload),
-            _ => Ok(()),
-        }
-    }
-}
-
-impl SharedLink {
-    fn into_public_view(mut self, options: &OptionsConfig) -> Self {
-        self.zoom_quality = if self.allow_download && options.max_zoom_quality == "fullsize" {
-            "fullsize"
-        } else {
-            "preview"
-        }
-        .into();
-        self.show_metadata &= options.show_metadata;
-        self.allow_download &= options.allow_download;
-        self.download_quality = options.download_quality().into();
-        self.redact();
-        self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{config::Config, immich::model};
-    use serde_json::json;
-
-    #[test]
-    fn expired_link_preserves_the_public_error_for_each_transfer() {
-        let link: SharedLink = model::decode(json!({"expiresAt": "2000-01-01T00:00:00Z"})).unwrap();
-        let mut options = Config::default().options;
-        options.allow_download = false;
-        assert_eq!(
-            Transfer::Download.check(&link, &options),
-            Err(TransferDenial::DownloadsDisabled)
-        );
-        options.allow_download = true;
-        assert_eq!(
-            Transfer::Download.check(&link, &options),
-            Err(TransferDenial::LinkDisallowsDownload)
-        );
-        assert_eq!(
-            Transfer::Upload.check(&link, &options),
-            Err(TransferDenial::Expired)
-        );
-    }
-
-    #[test]
-    fn disabling_downloads_keeps_permitted_uploads_and_fullsize_viewing() {
-        let link: SharedLink =
-            model::decode(json!({"allowDownload": true, "allowUpload": true})).unwrap();
-        let mut options = Config::default().options;
-        options.allow_download = false;
-        options.max_zoom_quality = "fullsize".into();
-        assert_eq!(Transfer::Upload.check(&link, &options), Ok(()));
-        let view = link.into_public_view(&options);
-        assert!(!view.allow_download);
-        assert_eq!(view.zoom_quality, "fullsize");
+        state
+            .grants
+            .with_current(&check, |authorized_at| {
+                state
+                    .sessions
+                    .start(credentials, lifetime, secure, authorized_at)
+            })
+            .unwrap_or(Err(StartError::Rotated))
+            .map(Some)
+            .map_err(|err| match err {
+                StartError::Rotated => error(409, "Share session changed, retry sign-in"),
+                StartError::Unavailable => error(503, "Unable to start a share session"),
+            })
     }
 }

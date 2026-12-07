@@ -21,7 +21,7 @@ interface Harness {
   uploads: Array<{
     file: File;
     checksum?: string;
-    resolve: (outcome?: { id: string; status?: string }) => void;
+    resolve: (outcome?: Awaited<ReturnType<UploadQueueDeps['uploadFile']>>) => void;
     reject: (error: unknown) => void;
     onProgress: (percent: number) => void;
   }>;
@@ -38,10 +38,9 @@ function makeHarness(overrides: Partial<UploadQueueDeps> = {}): Harness {
 
   const deps: UploadQueueDeps = {
     hashFile: vi.fn(async (file: File) => `sha1-of-${file.name}`),
-    checkExisting: vi.fn(async () => new Map()),
     uploadFile: vi.fn(
       (file: File, opts: Parameters<UploadQueueDeps['uploadFile']>[1]) =>
-        new Promise<{ id: string; status?: string }>((resolve, reject) => {
+        new Promise<Awaited<ReturnType<UploadQueueDeps['uploadFile']>>>((resolve, reject) => {
           uploads.push({
             file,
             checksum: opts.checksum,
@@ -83,16 +82,12 @@ const byName = (items: UploadQueueItem[], name: string) =>
   items.find((item) => item.file.name === name)!;
 
 describe('UploadQueue', () => {
-  it('hashes, checks and uploads a batch to completion', async () => {
+  it('hashes and uploads a selection to completion', async () => {
     const h = makeHarness();
     h.queue.addFiles([makeFile('a.jpg'), makeFile('b.jpg')]);
     await settle();
 
     expect(h.deps.hashFile).toHaveBeenCalledTimes(2);
-    expect(h.deps.checkExisting).toHaveBeenCalledWith([
-      { name: 'a.jpg', checksum: 'sha1-of-a.jpg' },
-      { name: 'b.jpg', checksum: 'sha1-of-b.jpg' },
-    ]);
     expect(h.uploads).toHaveLength(2);
     expect(h.uploads[0].checksum).toBe('sha1-of-a.jpg');
 
@@ -127,53 +122,17 @@ describe('UploadQueue', () => {
     }
   });
 
-  it('marks pre-existing checksums as duplicates without uploading them', async () => {
-    const h = makeHarness({
-      checkExisting: vi.fn(async () =>
-        new Map([['sha1-of-a.jpg', { exists: true, assetId: 'asset-existing' }]])
-      ),
-    });
-    h.queue.addFiles([makeFile('a.jpg'), makeFile('b.jpg')]);
-    await settle();
-
-    expect(h.uploads).toHaveLength(1);
-    expect(h.uploads[0].file.name).toBe('b.jpg');
-    const dup = byName(h.items(), 'a.jpg');
-    expect(dup.status).toBe('duplicate');
-    expect(dup.assetId).toBe('asset-existing');
-    expect(dup.progress).toBe(100);
-
-    h.uploads[0].resolve();
-    await settle();
-    expect(h.settled).toEqual([{ done: 1, duplicates: 1, failed: 0 }]);
-  });
-
   it('uploads without checksum when hashing fails', async () => {
     const h = makeHarness({
       hashFile: vi.fn(async () => {
         throw new Error('hash worker crashed');
       }),
-      checkExisting: vi.fn(async () => new Map()),
     });
     h.queue.addFiles([makeFile('a.jpg')]);
     await settle();
 
-    expect(h.deps.checkExisting).not.toHaveBeenCalled();
     expect(h.uploads).toHaveLength(1);
     expect(h.uploads[0].checksum).toBeUndefined();
-  });
-
-  it('proceeds with uploads when the dedupe check itself fails', async () => {
-    const h = makeHarness({
-      checkExisting: vi.fn(async () => {
-        throw new Error('upload-check unavailable');
-      }),
-    });
-    h.queue.addFiles([makeFile('a.jpg')]);
-    await settle();
-
-    expect(h.uploads).toHaveLength(1);
-    expect(h.uploads[0].checksum).toBe('sha1-of-a.jpg');
   });
 
   it('marks a server-side duplicate response as duplicate', async () => {
@@ -181,7 +140,7 @@ describe('UploadQueue', () => {
     h.queue.addFiles([makeFile('a.jpg')]);
     await settle();
 
-    h.uploads[0].resolve({ id: 'asset-1', status: 'duplicate' });
+    h.uploads[0].resolve({ status: 'duplicate' });
     await settle();
 
     expect(byName(h.items(), 'a.jpg').status).toBe('duplicate');
@@ -403,14 +362,11 @@ describe('UploadQueue', () => {
   });
 
   it('clearCompleted removes done and duplicate items only', async () => {
-    const h = makeHarness({
-      checkExisting: vi.fn(async () =>
-        new Map([['sha1-of-dup.jpg', { exists: true, assetId: 'x' }]])
-      ),
-    });
+    const h = makeHarness();
     h.queue.addFiles([makeFile('dup.jpg'), makeFile('ok.jpg'), makeFile('bad.jpg')]);
     await settle();
 
+    h.uploads.find((u) => u.file.name === 'dup.jpg')!.resolve({ status: 'duplicate' });
     h.uploads.find((u) => u.file.name === 'ok.jpg')!.resolve();
     h.uploads.find((u) => u.file.name === 'bad.jpg')!.reject(new Error('API Error 500: x'));
     await settle();

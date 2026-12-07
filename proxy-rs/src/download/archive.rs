@@ -1,7 +1,7 @@
 use super::names::{EntryNames, entry_name};
-use crate::immich::model;
-use crate::{App, immich::Operation, share::Credentials};
-use axum::http::{HeaderMap, StatusCode, header};
+use crate::immich::{Media, ThumbnailSize, model};
+use crate::{App, share::Credentials};
+use axum::http::{StatusCode, header};
 use futures_util::{StreamExt, stream};
 use rawzip::ZipArchiveWriter;
 use std::{
@@ -60,27 +60,14 @@ async fn stage(
     const FAILURE: &str = "Could not prepare every requested file";
     let quality = app.config.options.download_quality();
     let resized = asset.image && quality != "original";
-    let endpoint = if resized { "thumbnail" } else { "original" };
-    let route = format!("/api/assets/{}/{endpoint}", asset.id);
-    let params = [("size", quality)];
-    let query = if resized { &params[..] } else { &[] };
+    let size = ThumbnailSize::parse(quality).filter(|_| resized);
     let path = dir.join(index.to_string());
     for delay in [0, 100, 400] {
         if delay != 0 {
             sleep(Duration::from_millis(delay)).await;
         }
-        let Ok(response) = app
-            .upstream
-            .request(
-                Operation::GetMedia,
-                &route,
-                c,
-                query,
-                HeaderMap::new(),
-                None,
-            )
-            .await
-        else {
+        let media = size.map_or(Media::Original, Media::Thumbnail);
+        let Ok(response) = app.upstream.media(c.upstream(), &asset.id, media).await else {
             continue;
         };
         let status = response.status();
@@ -108,7 +95,8 @@ async fn stage(
             header_text(header::CONTENT_TYPE),
             header_text(header::CONTENT_DISPOSITION),
         );
-        let file = fs::File::create(&path).await.map_err(|_| FAILURE)?;
+        let file = File::create(&path).map_err(|_| FAILURE)?;
+        let file = fs::File::from_std(file);
         if copy_body(response, file).await.is_ok() {
             return Ok((index, Staged { path, name }));
         }

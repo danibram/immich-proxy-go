@@ -58,7 +58,7 @@ Custom slugs are configured in Immich when creating a shared link. They provide 
 
 - **Drag & drop** - Upload photos to shared albums
 - **Optimistic grid** - Selected files appear instantly with per-tile states
-- **Checksum dedupe** - Already-uploaded files are detected before sending bytes ("already in album")
+- **Duplicate detection** - Immich detects duplicates after receiving the file. The gallery marks them as duplicates.
 - **Resilient on bad networks** - Stall watchdog, automatic retries with backoff, offline pause/resume
 - **Progress tracking** - Byte-weighted aggregate bar with smoothed ETA + per-tile progress
 - **Batch upload** - Multiple files at once; 3 adaptive parallel uploads

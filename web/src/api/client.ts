@@ -6,13 +6,6 @@ import type { Asset, SharedLink } from './types';
 export { ApiError, PasswordRequiredError, UploadStalledError } from './errors';
 export { isRetryableUploadError, uploadRetryDelaysMs } from '~/upload/transport';
 
-export interface UploadCheckEntry {
-  name: string;
-  checksum: string;
-  exists: boolean;
-  assetId?: string;
-}
-
 interface DownloadJobStatus {
   id: string;
   status: 'processing' | 'ready' | 'failed';
@@ -74,8 +67,15 @@ class ApiClient {
     return { id: data.id, expiresAt: data.expiresAt };
   }
 
-  async getSharedLink(signal?: AbortSignal): Promise<SharedLink> {
-    return this.request<SharedLink>('/shared-links/me', { signal });
+  async getSharedLink(signal?: AbortSignal, monthly = false): Promise<SharedLink> {
+    return this.request<SharedLink>('/shared-links/me', {
+      signal,
+      ...(monthly ? { headers: { 'X-IPP-Timeline': 'monthly' } } : {}),
+    });
+  }
+
+  async getGalleryMonth(month: string, signal: AbortSignal): Promise<{ linkId: string; albumId: string; assets: Asset[] }> {
+    return this.request(`/shared-links/me?month=${encodeURIComponent(month)}`, { signal });
   }
 
   async validatePassword(password: string, signal?: AbortSignal): Promise<boolean> {
@@ -173,14 +173,6 @@ class ApiClient {
         return this.getDownloadJobUrl(jobId);
       }
     }
-  }
-
-  async checkUploads(files: Array<{ name: string; checksum: string }>): Promise<UploadCheckEntry[]> {
-    const response = await this.request<{ results: UploadCheckEntry[] }>('/upload-check', {
-      method: 'POST',
-      body: JSON.stringify({ files }),
-    });
-    return response.results ?? [];
   }
 
   uploadAsset(file: File, options?: Partial<UploadOptions>) {

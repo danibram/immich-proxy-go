@@ -1,4 +1,3 @@
-mod checks;
 mod forward;
 mod metadata;
 mod spool;
@@ -7,7 +6,7 @@ mod tests;
 
 use axum::{
     extract::Request,
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use futures_util::StreamExt;
@@ -20,11 +19,16 @@ use std::{
     time::Duration,
 };
 
-use crate::{App, config::Config, error, immich::Operation, share::Credentials};
+use crate::{
+    App,
+    config::Config,
+    error,
+    immich::UploadMode,
+    share::{Credentials, LinkOperation},
+};
 use metadata::{Metadata, Range, header, valid_id};
-use spool::{Key, Spool};
+use spool::{Key, Spool, Start};
 
-pub use checks::check;
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Debug)]
@@ -128,23 +132,32 @@ impl Store {
 struct Access {
     c: Credentials,
     album: Option<String>,
+    link_id: String,
+    expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 async fn authorize(app: &App, c: &Credentials) -> Result<Access, Response> {
-    let (link, c) = crate::share::Transfer::Upload.authorize(app, c).await?;
+    let access = app.authorize_link(c, LinkOperation::Upload).await?;
+    let link = access.link;
+    let expires_at = link.access_deadline();
     let album = link
         .album
         .filter(|_| link.r#type == "ALBUM")
         .map(|album| album.id)
         .filter(|id| !id.is_empty());
-    Ok(Access { c, album })
+    Ok(Access {
+        c: access.credentials,
+        album,
+        link_id: link.id,
+        expires_at,
+    })
 }
 
 fn session_key(c: &Credentials, id: &str) -> Key {
     Key {
-        share: c.key.clone(),
-        slug: c.slug,
+        share: c.share().clone(),
         id: id.into(),
+        owner: c.owner(),
     }
 }
 
@@ -167,15 +180,7 @@ pub async fn direct(app: App, c: Credentials, req: Request) -> Response {
     {
         return error(415, metadata::INVALID_TYPE);
     }
-    let mut headers = HeaderMap::new();
-    headers.insert("content-type", req.headers()["content-type"].clone());
-    if let Some(value) = req
-        .headers()
-        .get("x-immich-checksum")
-        .filter(|h| !h.is_empty())
-    {
-        headers.insert("x-immich-checksum", value.clone());
-    }
+    let content_type = req.headers()["content-type"].clone();
     let configured = app.config.security.max_upload_bytes();
     let mut remaining = if configured > 0 {
         configured as u64
@@ -195,13 +200,11 @@ pub async fn direct(app: App, c: Credentials, req: Request) -> Response {
     });
     let upstream = app
         .upstream
-        .request(
-            Operation::PostApi,
-            "/api/assets",
-            &access.c,
-            &[],
-            headers,
-            Some(reqwest::Body::wrap_stream(stream)),
+        .upload(
+            access.c.upstream(),
+            content_type,
+            reqwest::Body::wrap_stream(stream),
+            UploadMode::Direct,
         )
         .await;
     if exceeded.load(Ordering::Relaxed) {
@@ -213,7 +216,7 @@ pub async fn direct(app: App, c: Credentials, req: Request) -> Response {
     }
 }
 
-pub async fn chunk(app: App, c: Credentials, req: Request) -> Response {
+pub async fn chunk(app: App, mut c: Credentials, req: Request) -> Response {
     let Some(spool) = app.uploads.active() else {
         return Fault::missing().response();
     };
@@ -225,24 +228,34 @@ pub async fn chunk(app: App, c: Credentials, req: Request) -> Response {
         Ok(v) => v,
         Err(e) => return e.response(),
     };
-    let access = match authorize(&app, &c).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let meta = if range.index == 0 {
-        match Metadata::parse(req.headers(), range.total) {
-            Ok(m) => Some(m),
+    let start = if range.index == 0 {
+        let meta = match Metadata::parse(req.headers(), range.total) {
+            Ok(m) => m,
             Err(e) => return e.response(),
+        };
+        match authorize(&app, &c).await {
+            Ok(access) => {
+                c = access.c;
+                Some(Start {
+                    meta,
+                    link_id: access.link_id,
+                    expires_at: access.expires_at,
+                })
+            }
+            Err(e) => return e,
         }
     } else {
         None
     };
-    let write = match spool.begin(session_key(&access.c, id), range, meta) {
+    let write = match spool.begin(session_key(&c, id), range, start) {
         Ok(w) => w,
         Err(e) => return e.response(),
     };
     match write.receive(req.into_body()).await {
-        Ok(Some(session)) => forward::complete(&app, &access, session).await,
+        Ok(Some(session)) => {
+            c.refresh_check();
+            forward::complete(&app, &c, session).await
+        }
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.response(),
     }
@@ -253,11 +266,7 @@ pub async fn abort(app: App, c: Credentials, _req: Request, id: &str) -> Respons
         return Fault::missing().response();
     };
     if valid_id(id) {
-        let access = match authorize(&app, &c).await {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
-        spool.abort(&session_key(&access.c, id));
+        spool.abort(&session_key(&c, id));
     }
     StatusCode::NO_CONTENT.into_response()
 }

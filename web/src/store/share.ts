@@ -58,12 +58,14 @@ export const zoomQuality = createMemo<'preview' | 'fullsize'>(() => {
 
 export const shareCapabilities = createMemo(() => {
   const count = assets().length;
+  const link = sharedLink();
+  const total = link?.remainingMonths?.length ? Math.max(count, link.album?.assetCount ?? count) : count;
   return {
     canDownload: allowDownload() && count > 0,
     canUpload: allowUpload(),
     canShowMetadata: showMetadata(),
     hasAssets: count > 0,
-    assetCount: count,
+    assetCount: total,
   };
 });
 

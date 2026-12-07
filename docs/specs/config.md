@@ -10,6 +10,7 @@ Configuration can be provided via:
 ```yaml
 immich:
   url: "http://immich:2283"
+  media_redirect_origins: []
 
 proxy:
   port: 3000
@@ -42,6 +43,11 @@ security:
 | Option | Type | Default | Env Var | Description |
 |--------|------|---------|---------|-------------|
 | `immich.url` | string | `http://localhost:2283` | `IMMICH_URL` | Internal URL to Immich server |
+| `immich.media_redirect_origins` | array of strings | `[]` | `IPP_IMMICH_MEDIA_REDIRECT_ORIGINS` | Extra origins allowed for media redirects. Use comma-separated origins in the environment variable. |
+
+Use full origins such as `https://storage.example.com`, including the port if
+it differs from the scheme's default. The proxy omits share credentials on
+requests to these origins. JSON and upload requests stay on the Immich origin.
 
 ### Proxy
 
@@ -90,7 +96,7 @@ Proxy config does not include a global `allow_upload` switch; `security.max_uplo
 | `security.hotlink_protection` | bool | `false` | `IPP_SECURITY_HOTLINK_PROTECTION` | Block direct API access (must come from web app) |
 | `security.trust_proxy_headers` | bool | `false` | `IPP_SECURITY_TRUST_PROXY_HEADERS` | Trust X-Forwarded-* headers (only behind trusted reverse proxy) |
 | `security.force_secure_cookies` | bool | `false` | `IPP_SECURITY_FORCE_SECURE_COOKIES` | Always mark auth cookies as `Secure` |
-| `security.max_concurrent_download_jobs` | int | `5` | `IPP_SECURITY_MAX_CONCURRENT_DOWNLOAD_JOBS` | Max concurrent ZIP download jobs (`0` disables cap) |
+| `security.max_concurrent_download_jobs` | int | `5` | `IPP_SECURITY_MAX_CONCURRENT_DOWNLOAD_JOBS` | Max concurrent ZIP preparations, including those reading the album (`0` disables cap) |
 | `security.chunked_upload_enabled` | bool | `true` | `IPP_SECURITY_CHUNKED_UPLOAD_ENABLED` | Accept chunked uploads (see below) |
 | `security.upload_chunk_size` | int | `50` | `IPP_SECURITY_UPLOAD_CHUNK_SIZE` | Chunk size in MB; must stay under the smallest body cap on the path (max 95) |
 | `security.max_chunked_upload_size` | int | `2048` | `IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE` | Largest file (MB) a chunked upload may declare |

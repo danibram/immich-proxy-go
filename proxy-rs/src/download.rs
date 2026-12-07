@@ -7,14 +7,21 @@ mod tests;
 
 pub use jobs::Jobs;
 
-use crate::{App, error, immich::model, json, share::Credentials, share::Transfer, valid_uuid};
+use crate::{
+    App, error, immich::model, json, share::Credentials, share::LinkOperation, valid_uuid,
+};
 use axum::{body::to_bytes, extract::Request, response::Response};
+use http_body_util::LengthLimitError;
 use serde::Deserialize;
 use serde_json::Value;
+use std::error::Error as _;
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
 };
+
+const MAX_ZIP_REQUEST_BYTES: usize = 512 * 1024;
+const MAX_ZIP_ASSETS: usize = 10_000;
 
 fn requested_ids(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
     let bad = "Invalid request body";
@@ -33,6 +40,9 @@ fn requested_ids(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
     if ids.len() < 2 {
         return Err("At least 2 assets required for bulk download");
     }
+    if ids.len() > MAX_ZIP_ASSETS {
+        return Err("Too many assets requested for bulk download (max 10000)");
+    }
     ids.into_iter()
         .map(|id| {
             id.filter(|s| valid_uuid(s))
@@ -46,11 +56,15 @@ struct Selection {
     filename: String,
     assets: Vec<model::Asset>,
     credentials: Credentials,
+    access_until: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 impl Selection {
     async fn load(app: &App, c: &Credentials) -> Result<Self, Response> {
-        let (link, credentials) = Transfer::Download.authorize(app, c).await?;
+        let access = app.authorize_link(c, LinkOperation::Download).await?;
+        let link = access.link;
+        let credentials = access.credentials;
+        let access_until = link.access_deadline();
         let mut album = link.album;
         let members = if link.r#type == "ALBUM" {
             let id = album
@@ -60,7 +74,7 @@ impl Selection {
                 .ok_or_else(|| crate::immich::ApiError::Internal.response())?;
             let mut current = app
                 .upstream
-                .album(&credentials, id)
+                .album(credentials.upstream(), id)
                 .await
                 .map_err(|e| e.response())?;
             let members = current.assets.take();
@@ -73,6 +87,7 @@ impl Selection {
             share_id: link.id,
             filename: names::archive_name(album.as_ref().map_or("", |a| &a.album_name)),
             credentials,
+            access_until,
             assets: members.unwrap_or_default(),
         })
     }
@@ -108,12 +123,23 @@ impl Selection {
 }
 
 pub async fn create(app: App, c: Credentials, req: Request) -> Response {
-    let Ok(body) = to_bytes(req.into_body(), usize::MAX).await else {
-        return error(400, "Invalid request body");
+    let body = match to_bytes(req.into_body(), MAX_ZIP_REQUEST_BYTES).await {
+        Ok(body) => body,
+        Err(err)
+            if err
+                .source()
+                .is_some_and(|cause| cause.is::<LengthLimitError>()) =>
+        {
+            return error(413, "Bulk download request is too large");
+        }
+        Err(_) => return error(400, "Invalid request body"),
     };
     let ids = match requested_ids(&body) {
         Ok(ids) => ids,
         Err(message) => return error(400, message),
+    };
+    let Ok(slot) = app.downloads.reserve() else {
+        return error(429, "Too many active download jobs, try again later");
     };
     let selection = match Selection::load(&app, &c).await {
         Ok(selection) => selection,
@@ -123,22 +149,18 @@ pub async fn create(app: App, c: Credentials, req: Request) -> Response {
         return error(400, "One or more requested assets are unavailable");
     };
     let c = selection.credentials;
-    let cap = app
-        .config
-        .security
-        .max_concurrent_download_jobs
-        .try_into()
-        .unwrap_or(0);
-    let Some(id) = app
-        .downloads
-        .create(&c, selection.share_id, selection.filename, ids, cap)
-    else {
-        return error(429, "Too many active download jobs, try again later");
-    };
+    let id = app.downloads.create(
+        &c,
+        selection.share_id,
+        selection.filename,
+        ids,
+        selection.access_until,
+    );
     let response = json(200, &serde_json::json!({"jobId": id}));
     tokio::spawn(async move {
         let result = archive::build(&app, &c, &id, assets).await;
         app.downloads.finish(id, result, Duration::from_secs(600));
+        drop(slot);
     });
     response
 }
@@ -156,9 +178,9 @@ async fn authorized_job(app: &App, c: &Credentials, id: &str) -> Result<jobs::Jo
 }
 
 pub async fn status(app: App, c: Credentials, _: Request, id: &str) -> Response {
-    match authorized_job(&app, &c, id).await {
-        Ok(job) => json(200, &job.status(id)),
-        Err(response) => response,
+    match app.downloads.progress(id, &c) {
+        Ok(status) => json(200, &status),
+        Err((code, message)) => error(code, message),
     }
 }
 

@@ -57,35 +57,6 @@ describe('ApiClient', () => {
     expect((await download).blob.size).toBe(4);
   });
 
-  describe('checkUploads', () => {
-    it('posts checksums to /upload-check and returns the results', async () => {
-      const results = [
-        { name: 'a.jpg', checksum: 'a'.repeat(40), exists: true, assetId: 'asset-1' },
-        { name: 'b.jpg', checksum: 'b'.repeat(40), exists: false },
-      ];
-      mockFetch.mockResolvedValueOnce(Response.json({ results }));
-
-      const files = [
-        { name: 'a.jpg', checksum: 'a'.repeat(40) },
-        { name: 'b.jpg', checksum: 'b'.repeat(40) },
-      ];
-      await expect(api.checkUploads(files)).resolves.toEqual(results);
-      expect(mockFetch).toHaveBeenCalledWith(
-        '/share/test-key/api/upload-check',
-        expect.objectContaining({
-          method: 'POST',
-          credentials: 'include',
-          body: JSON.stringify({ files }),
-        })
-      );
-    });
-
-    it('returns an empty list when the server omits results', async () => {
-      mockFetch.mockResolvedValueOnce(Response.json({}));
-      await expect(api.checkUploads([])).resolves.toEqual([]);
-    });
-  });
-
   describe('checkShareAccess', () => {
     const signal = new AbortController().signal;
     it('reads the same access fields from a compact response or a full link', async () => {
@@ -308,11 +279,11 @@ describe('uploadAsset (single attempt)', () => {
     await expect(promise).rejects.toMatchObject({ name: 'ApiError', status: 413 });
   });
 
-  it('sends x-immich-checksum when a checksum is provided', async () => {
+  it('keeps the checksum out of direct upload requests', async () => {
     const promise = api.uploadAsset(makeFile(), { checksum: 'a'.repeat(40) });
     const xhr = MockXHR.instances[0];
 
-    expect(xhr.requestHeaders['x-immich-checksum']).toBe('a'.repeat(40));
+    expect(xhr.requestHeaders['x-immich-checksum']).toBeUndefined();
     xhr.respond(201, JSON.stringify({ id: 'asset-1', status: 'created' }));
     await expect(promise).resolves.toEqual({ id: 'asset-1', status: 'created' });
   });
@@ -326,11 +297,11 @@ describe('uploadAsset (single attempt)', () => {
     await promise;
   });
 
-  it('passes the duplicate short-circuit response through as a success', async () => {
+  it('accepts a duplicate response without an asset ID', async () => {
     const promise = api.uploadAsset(makeFile(), { checksum: 'b'.repeat(40) });
-    MockXHR.instances[0].respond(200, JSON.stringify({ id: 'asset-dup', status: 'duplicate' }));
+    MockXHR.instances[0].respond(200, JSON.stringify({ status: 'duplicate' }));
 
-    await expect(promise).resolves.toEqual({ id: 'asset-dup', status: 'duplicate' });
+    await expect(promise).resolves.toEqual({ status: 'duplicate' });
   });
 
   it('waits for Immich after sending a single completing chunk', async () => {

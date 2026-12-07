@@ -128,7 +128,7 @@ curl http://localhost:3000/healthcheck
 
 The Rust backend writes one JSON record per request to stderr. The example Compose service uses Docker's local logging driver with up to three 10 MB files per container. Read them with `docker logs immich-public-proxy`. Docker rotates the files. [Local logging driver](https://docs.docker.com/engine/logging/drivers/local/).
 
-Example request record:
+Request records use fixed route names. They omit the URL and request headers. Duration is measured in seconds.
 
 ```json
 {
@@ -136,9 +136,10 @@ Example request record:
   "timestamp": "2024-01-15T10:30:00Z",
   "msg": "request",
   "method": "GET",
-  "path": "/share/abc123/api/assets/uuid/thumbnail",
+  "route": "share.thumbnail",
   "status": 200,
-  "duration": "45.2ms",
+  "duration": 0.0452,
+  "bytes": 14450,
   "remote_addr": "192.168.1.100"
 }
 ```

@@ -36,10 +36,12 @@ def main():
     parser.add_argument("--reference", type=Path, help="Released Rust binary to compare")
     parser.add_argument("--legacy-reference-cookies", action="store_true",
                         help="The reference binary still uses signed password cookies")
+    parser.add_argument("--legacy-reference-facade", action="store_true",
+                        help="The reference still forwards upload checksums and duplicate IDs")
     parser.add_argument("--matrix", type=Path, help="Write the result for each case as TSV")
     args = parser.parse_args()
-    if args.legacy_reference_cookies and not args.reference:
-        parser.error("--legacy-reference-cookies requires --reference")
+    if (args.legacy_reference_cookies or args.legacy_reference_facade) and not args.reference:
+        parser.error("legacy reference flags require --reference")
     binaries = {"candidate": args.server.resolve()}
     if args.reference:
         binaries["reference"] = args.reference.resolve()
@@ -57,11 +59,14 @@ def main():
             for profile in ("open", "restricted", "preview", "limited", "aliases"):
                 with contextlib.ExitStack() as stack:
                     peers = {}
+                    logs = {}
                     for name, binary in binaries.items():
                         work = Path(directory) / f"{version}-{profile}-{name}"
+                        logs[name] = work / "log"
                         server = stack.enter_context(serve(binary, work, version, profile))
                         peers[name] = cases.Run(server, "share", observations[name],
-                                                name == "reference" and args.legacy_reference_cookies)
+                                                name == "reference" and args.legacy_reference_cookies,
+                                                name == "reference" and args.legacy_reference_facade)
                     cookies = {}
                     for prefix in ("share", "s"):
                         for name, peer in peers.items():
@@ -85,12 +90,19 @@ def main():
                                     cases.routes(peer, group, True)
                                     group("static and CORS", lambda: cases.static(peer))
                                 cases.routes(peer, group, False)
+                                if name == "candidate":
+                                    group("access log", lambda: cases.access_logs(peer, logs[name]))
                                 for case in (cases.read, cases.access, cases.media, cases.cache, cases.shell, cases.transfers, cases.chunks):
                                     group(case.__name__, lambda: case(peer))
                                 cookies[name] = group("password", lambda: cases.password(peer))
                                 if cookies[name] and not peer.legacy_sessions:
                                     cookies[name] = group("session isolation",
                                                           lambda: cases.session_isolation(peer, cookies[name]))
+                                if not peer.legacy_facade:
+                                    for case in (cases.bounded_zip, cases.local_chunks, cases.paged_gallery):
+                                        group(case.__name__, lambda: case(peer))
+                                    if cookies[name]:
+                                        group("narrow facade", lambda: cases.narrow_facade(peer, cookies[name]))
                                 for share in ("busy", "retry", "failed"):
                                     group("ZIP " + share, lambda: cases.download(peer, share))
                             elif profile == "restricted":
@@ -130,10 +142,12 @@ def main():
     rows = []
     for key, verdict in results.items():
         parity = "pending"
-        deliberate_session_change = key[-1] == "cookie exchange" or (
-            key[-1] == "session isolation" and args.legacy_reference_cookies
+        deliberate_change = (
+            key[-1] in ("cookie exchange", "access log")
+            or (key[-1] == "session isolation" and args.legacy_reference_cookies)
+            or (key[-1] in ("narrow facade", "bounded_zip", "local_chunks", "paged_gallery") and args.legacy_reference_facade)
         )
-        if len(binaries) == 2 and not deliberate_session_change:
+        if len(binaries) == 2 and not deliberate_change:
             parity = "equal"
             names = {name: {n: v for (ctx, n), v in data.items() if ctx == key}
                      for name, data in observations.items()}

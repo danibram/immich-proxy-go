@@ -1,12 +1,41 @@
-use std::{sync::Arc, time::Instant};
+use super::{ApiError, Login};
+use crate::share::ShareRef;
 
-use super::{ApiError, GrantKey};
-use crate::share::Credentials;
+#[derive(Clone)]
+pub(crate) struct UpstreamAccess {
+    pub(super) share: ShareRef,
+    pub(super) password: String,
+    pub(super) login: tokio::sync::OnceCell<Login>,
+}
 
-pub(super) struct GrantCheck {
-    pub(super) started: Instant,
-    pub(super) key: GrantKey,
-    pub(super) revision: Option<Arc<()>>,
+impl UpstreamAccess {
+    pub(crate) fn new(share: ShareRef, password: String) -> Self {
+        Self {
+            share,
+            password,
+            login: Default::default(),
+        }
+    }
+
+    pub(crate) fn share(&self) -> &ShareRef {
+        &self.share
+    }
+
+    pub(crate) fn password(&self) -> &str {
+        &self.password
+    }
+
+    pub(crate) fn cached_login(&self) -> Option<Login> {
+        self.login.get().cloned()
+    }
+
+    pub(crate) fn use_cached_login(&self, login: Login) {
+        let _ = self.login.set(login);
+    }
+
+    pub(super) fn without_password(&self) -> Self {
+        Self::new(self.share.clone(), String::new())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,9 +47,8 @@ pub(super) enum AccessChange {
 
 pub(crate) struct CheckedShare<T> {
     pub(crate) resource: T,
-    pub(crate) credentials: Credentials,
+    pub(crate) credentials: UpstreamAccess,
     pub(super) change: AccessChange,
-    pub(super) check: GrantCheck,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -21,7 +21,7 @@ use crate::{
     download, error,
     middleware::{self, RateLimiter},
     og,
-    share::Credentials,
+    share::{Credentials, ShareRef},
     share::{media, read},
     static_files, upload,
 };
@@ -95,7 +95,7 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
             let Some(app) = weak.upgrade() else { break };
-            app.share_sessions.sweep(Instant::now());
+            app.share_access.sessions.sweep(Instant::now());
         }
     });
     eprintln!(
@@ -129,23 +129,25 @@ async fn dispatch(State(server): State<Arc<Server>>, req: Request) -> Response {
     let started = Instant::now();
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
-    let query = middleware::redact_query(req.uri().query().unwrap_or_default());
     let cors = middleware::cors(&req, &cfg.security.allowed_origins, &cfg.proxy.public_url);
     let ip = middleware::client_ip(&req, cfg.security.trust_proxy_headers);
     let remote = if cfg.security.trust_proxy_headers {
-        ip.clone()
+        ip.parse::<std::net::IpAddr>()
+            .map(|addr| addr.to_string())
+            .unwrap_or_default()
     } else {
         req.extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
             .map(|addr| addr.0.to_string())
             .unwrap_or_default()
     };
-    let user_agent = middleware::header_str(req.headers(), "user-agent").to_owned();
     let encoding = middleware::header_str(req.headers(), "accept-encoding").to_ascii_lowercase();
+    let mut log_route = "unmatched";
     let mut res = if middleware::preflight(&req) {
+        log_route = "preflight";
         StatusCode::OK.into_response()
     } else {
-        AssertUnwindSafe(route(&server, &path, req, &ip))
+        AssertUnwindSafe(route(&server, &path, req, &ip, &mut log_route))
             .catch_unwind()
             .await
             .unwrap_or_else(|_| error(500, "Internal Server Error"))
@@ -163,10 +165,8 @@ async fn dispatch(State(server): State<Arc<Server>>, req: Request) -> Response {
     let log = crate::request_log::RequestLog {
         started,
         method,
-        path,
-        query,
+        route: log_route,
         remote,
-        user_agent,
     };
     res.map(|body| log.body(status, body))
 }
@@ -185,10 +185,17 @@ fn method_not_allowed(request_method: &Method, methods: &[&'static str]) -> Resp
     res
 }
 
-async fn route(server: &Server, path: &str, req: Request, ip: &str) -> Response {
+async fn route(
+    server: &Server,
+    path: &str,
+    req: Request,
+    ip: &str,
+    log_route: &mut &'static str,
+) -> Response {
     let app = &server.app;
     let get = req.method() == Method::GET;
     if matches!(path, "/s" | "/s/" | "/share" | "/share/") {
+        *log_route = "share.redirect";
         if !get {
             return method_not_allowed(req.method(), &["GET"]);
         }
@@ -207,6 +214,7 @@ async fn route(server: &Server, path: &str, req: Request, ip: &str) -> Response 
         .map(|v| (true, v))
         .or_else(|| path.strip_prefix("/share/").map(|v| (false, v)))
     {
+        *log_route = "share.unmatched";
         let (key, rest) = tail.split_once('/').unwrap_or((tail, ""));
         if key.is_empty() {
             return error(400, "Share key required");
@@ -218,14 +226,26 @@ async fn route(server: &Server, path: &str, req: Request, ip: &str) -> Response 
         {
             return error(400, "Invalid share key format");
         }
-        let (c, legacy_cookie) = app.share_sessions.resolve(key, slug, req.headers());
-        let mut res = share(server, c, rest, req, ip).await;
+        let reference = if slug {
+            ShareRef::Slug(key.into())
+        } else {
+            ShareRef::Key(key.into())
+        };
+        let (c, legacy_cookie) = app.share_access.sessions.resolve(reference, req.headers());
+        let mut res = share(server, c, rest, req, ip, log_route).await;
         if let Some(expired) = legacy_cookie {
             res.headers_mut().append(header::SET_COOKIE, expired);
         }
         middleware::share_headers(res.headers_mut());
         return res;
     }
+    *log_route = match path {
+        "/" => "home",
+        "/healthcheck" => "healthcheck",
+        "/favicon.ico" | "/favicon.svg" => "favicon",
+        _ if path.starts_with("/assets/") => "static",
+        _ => "unmatched",
+    };
     match path {
         "/" if get || req.method() == Method::HEAD => {
             const HOMEPAGE: &str = "https://danibram.github.io/immich-proxy-go/";
@@ -261,6 +281,7 @@ async fn route(server: &Server, path: &str, req: Request, ip: &str) -> Response 
 }
 
 enum Endpoint<'a> {
+    Gallery,
     Shared,
     Password,
     Asset(&'a str),
@@ -271,10 +292,30 @@ enum Endpoint<'a> {
     Status(&'a str),
     File(&'a str),
     Direct,
-    Check,
     Chunk,
     Abort(&'a str),
     Raw,
+}
+
+impl Endpoint<'_> {
+    fn log_route(&self) -> &'static str {
+        match self {
+            Self::Gallery => "share.gallery",
+            Self::Shared => "share.details",
+            Self::Password => "share.password",
+            Self::Asset(_) => "share.asset",
+            Self::Original(_) => "share.original",
+            Self::Video(_) => "share.video",
+            Self::Thumbnail(..) => "share.thumbnail",
+            Self::Download => "share.zip.create",
+            Self::Status(_) => "share.zip.status",
+            Self::File(_) => "share.zip.file",
+            Self::Direct => "share.upload.direct",
+            Self::Chunk => "share.upload.chunk",
+            Self::Abort(_) => "share.upload.abort",
+            Self::Raw => "share.raw",
+        }
+    }
 }
 
 fn api_endpoint<'a>(path: &'a str, method: &Method) -> Result<Endpoint<'a>, Response> {
@@ -284,7 +325,6 @@ fn api_endpoint<'a>(path: &'a str, method: &Method) -> Result<Endpoint<'a>, Resp
         ["shared-links", "me"] => (Shared, "GET"),
         ["shared-links", "me", "password"] => (Password, "POST"),
         ["assets"] => (Direct, "POST"),
-        ["upload-check"] => (Check, "POST"),
         ["upload"] => (Chunk, "POST"),
         ["upload", id] if !id.is_empty() => (Abort(id), "DELETE"),
         ["assets", "download"] if method == Method::POST => (Download, "POST"),
@@ -309,9 +349,24 @@ fn api_endpoint<'a>(path: &'a str, method: &Method) -> Result<Endpoint<'a>, Resp
     Ok(endpoint)
 }
 
-async fn share(server: &Server, c: Credentials, path: &str, req: Request, ip: &str) -> Response {
+fn rate_limited() -> Response {
+    let mut res = error(429, "Too many requests");
+    res.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+    res
+}
+
+async fn share(
+    server: &Server,
+    c: Credentials,
+    path: &str,
+    req: Request,
+    ip: &str,
+    log_route: &mut &'static str,
+) -> Response {
     let app = &server.app;
     let endpoint = if path == "api" || path.starts_with("api/") {
+        *log_route = "share.api";
         if app.config.security.hotlink_protection
             && let Some(message) =
                 middleware::hotlink_error(req.headers(), &app.config.proxy.public_url)
@@ -322,34 +377,32 @@ async fn share(server: &Server, c: Credentials, path: &str, req: Request, ip: &s
             Ok(endpoint) => endpoint,
             Err(response) => return response,
         }
-    } else if req.method() != Method::GET {
-        return method_not_allowed(
-            req.method(),
-            if matches!(path, "" | "raw") {
-                &["GET", "GET"]
-            } else {
-                &["GET"]
-            },
-        );
-    } else if path == "raw" {
-        Endpoint::Raw
     } else {
-        let head = og::head(app, &c, req.uri(), req.headers()).await;
-        return static_files::index(app, &head).await;
+        let endpoint = match path {
+            "" => Endpoint::Gallery,
+            "raw" => Endpoint::Raw,
+            _ => return error(404, "404 page not found"),
+        };
+        if req.method() != Method::GET {
+            return method_not_allowed(req.method(), &["GET", "GET"]);
+        }
+        endpoint
     };
+    *log_route = endpoint.log_route();
     let limiter = match endpoint {
         Endpoint::Password => Some(&server.passwords),
         Endpoint::Thumbnail(..) => None,
         _ => Some(&server.general),
     };
     if limiter.is_some_and(|limiter| !limiter.allow(ip.to_owned())) {
-        let mut res = error(429, "Too many requests");
-        res.headers_mut()
-            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
-        return res;
+        return rate_limited();
     }
     let app = Arc::clone(app);
     match endpoint {
+        Endpoint::Gallery => {
+            let head = og::head(&app, &c, req.uri(), req.headers()).await;
+            static_files::index(&app, &head).await
+        }
         Endpoint::Shared => read::shared(app, c, req).await,
         Endpoint::Password => read::password(app, c, req).await,
         Endpoint::Asset(id) => read::asset(app, c, req, id).await,
@@ -361,7 +414,6 @@ async fn share(server: &Server, c: Credentials, path: &str, req: Request, ip: &s
         Endpoint::Status(id) => download::status(app, c, req, id).await,
         Endpoint::File(id) => download::file(app, c, req, id).await,
         Endpoint::Direct => upload::direct(app, c, req).await,
-        Endpoint::Check => upload::check(app, c, req).await,
         Endpoint::Chunk => upload::chunk(app, c, req).await,
         Endpoint::Abort(id) => upload::abort(app, c, req, id).await,
     }

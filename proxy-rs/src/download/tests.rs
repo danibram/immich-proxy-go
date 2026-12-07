@@ -28,12 +28,10 @@ const TWO: &str = "00000000-0000-0000-0000-000000000002";
 const OTHER: &str = "00000000-0000-0000-0000-000000000003";
 
 fn credentials(key: &str) -> Credentials {
-    Credentials {
-        key: key.into(),
-        password: String::new(),
-        slug: true,
-        ..Default::default()
-    }
+    Credentials::new(
+        crate::share::ShareRef::Slug(key.into()),
+        std::time::Instant::now(),
+    )
 }
 
 fn request(data: impl Into<Body>) -> Request {
@@ -164,10 +162,10 @@ async fn album_job_reports_progress_and_serves_every_entry_in_order() {
     );
     for other in [
         credentials("other"),
-        Credentials {
-            slug: false,
-            ..credentials("album")
-        },
+        Credentials::new(
+            crate::share::ShareRef::Key("album".into()),
+            std::time::Instant::now(),
+        ),
     ] {
         assert_eq!(
             status(app.clone(), other.clone(), request(""), &id)
@@ -266,17 +264,7 @@ async fn permanent_and_exhausted_transient_errors_leave_no_downloadable_file() {
                 .status(),
             409
         );
-        assert!(
-            app.downloads
-                .create(
-                    &credentials("album"),
-                    String::new(),
-                    "x.zip".into(),
-                    vec![ONE.into(), TWO.into()],
-                    1
-                )
-                .is_some()
-        );
+        assert!(app.downloads.reserve().is_ok());
     }
 }
 
@@ -339,34 +327,44 @@ fn validates_request_ids_before_contacting_upstream() {
     }
 }
 
+#[test]
+fn local_progress_respects_the_share_deadline() {
+    let jobs = Jobs::new(1);
+    let owner = credentials("album");
+    let job = jobs.create(
+        &owner,
+        String::new(),
+        "album.zip".into(),
+        vec![ONE.into(), TWO.into()],
+        Some(chrono::Utc::now().fixed_offset()),
+    );
+    assert_eq!(jobs.progress(&job, &owner).unwrap_err().0, 410);
+}
+
 #[tokio::test]
 async fn retention_releases_the_completed_zip_and_keeps_failed_jobs() {
     let dir = tempfile::tempdir().unwrap();
-    let jobs = Jobs::default();
+    let jobs = Jobs::new(1);
     let owner = credentials("album");
-    let ready = jobs
-        .create(
-            &owner,
-            String::new(),
-            "a.zip".into(),
-            vec![ONE.into(), TWO.into()],
-            1,
-        )
-        .unwrap();
+    let ready = jobs.create(
+        &owner,
+        String::new(),
+        "a.zip".into(),
+        vec![ONE.into(), TWO.into()],
+        None,
+    );
     let zip = tempfile::NamedTempFile::new_in(&dir)
         .unwrap()
         .into_temp_path();
     let path = zip.to_path_buf();
     jobs.finish(ready.clone(), Ok(zip), Duration::ZERO);
-    let failed = jobs
-        .create(
-            &owner,
-            String::new(),
-            "b.zip".into(),
-            vec![ONE.into(), TWO.into()],
-            1,
-        )
-        .unwrap();
+    let failed = jobs.create(
+        &owner,
+        String::new(),
+        "b.zip".into(),
+        vec![ONE.into(), TWO.into()],
+        None,
+    );
     jobs.finish(
         failed.clone(),
         Err("Failed to prepare download"),
@@ -813,11 +811,10 @@ async fn public_api_rechecks_permissions_after_preparing_an_archive() {
         (Value::Null, 500),
     ] {
         *members.write().unwrap() = (!state.is_null()).then_some(state);
-        for url in [&job, &file] {
-            let response = get(url).send().await.unwrap();
-            assert_eq!(response.status(), expected);
-            assert!(!response.headers().contains_key("content-disposition"));
-        }
+        let response = get(&file).send().await.unwrap();
+        assert_eq!(response.status(), expected);
+        assert!(!response.headers().contains_key("content-disposition"));
+        assert_eq!(get(&job).send().await.unwrap().status(), 200);
     }
     *members.write().unwrap() = Some(json!({"assets":[{"id":ONE},{"id":TWO}]}));
     for (field, value, expected) in [
@@ -828,9 +825,7 @@ async fn public_api_rechecks_permissions_after_preparing_an_archive() {
         let mut current = public.clone();
         current[field] = value;
         *link.write().unwrap() = current;
-        for url in [&job, &file] {
-            assert_eq!(get(url).send().await.unwrap().status(), expected);
-        }
+        assert_eq!(get(&file).send().await.unwrap().status(), expected);
         if field == "expiresAt" {
             let original = format!("{base}/api/assets/{ONE}/original");
             assert_eq!(get(&original).send().await.unwrap().status(), 410);
@@ -853,7 +848,7 @@ async fn public_api_rechecks_permissions_after_preparing_an_archive() {
         .split(';')
         .next()
         .unwrap();
-    for url in [&thumb, &video, &job, &file] {
+    for url in [&thumb, &video, &file] {
         assert_eq!(get(url).send().await.unwrap().status(), 401);
         assert!(
             get(url)
@@ -875,7 +870,7 @@ async fn public_api_rechecks_permissions_after_preparing_an_archive() {
             .status(),
         401
     );
-    for url in [&thumb, &video, &job, &file] {
+    for url in [&thumb, &video, &file] {
         assert_eq!(
             get(url)
                 .header("cookie", cookie)
@@ -889,7 +884,7 @@ async fn public_api_rechecks_permissions_after_preparing_an_archive() {
     *password.write().unwrap() = String::new();
     *link.write().unwrap() = Value::Null;
     assert_eq!(get(&access).send().await.unwrap().status(), 404);
-    for url in [&thumb, &video, &job, &file] {
+    for url in [&thumb, &video, &file] {
         assert_eq!(get(url).send().await.unwrap().status(), 404);
     }
 }

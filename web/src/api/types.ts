@@ -12,6 +12,7 @@ export interface SharedLink {
   zoomQuality?: 'preview' | 'fullsize';
   description: string;
   album: Album | null;
+  remainingMonths?: string[];
   assets: Asset[];
 }
 

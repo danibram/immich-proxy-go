@@ -1,14 +1,9 @@
 use axum::{body::to_bytes, extract::Request, http::header, response::Response};
 use serde_json::{Value, json};
 
-use crate::{
-    App, error,
-    immich::{ApiError, CheckedShare},
-    share::Credentials,
-    valid_uuid,
-};
+use crate::{App, error, immich::valid_month, share::Credentials, valid_uuid};
 
-use super::sessions::{MAX_AGE, StartError};
+use super::{AuthorizedLink, LinkOperation};
 
 const MAX_PASSWORD_BODY: usize = 8 * 1024;
 
@@ -19,29 +14,57 @@ pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
             Err(error) => error.response(),
         };
     }
-    let access = match app.load_gallery(&c).await {
-        Ok(link) => link,
-        Err(err) => return err.response(),
+    let paged = req
+        .headers()
+        .get("x-ipp-timeline")
+        .is_some_and(|mode| mode == "monthly");
+    let query = req.uri().query().unwrap_or_default();
+    let month = url::form_urlencoded::parse(query.as_bytes()).find(|(key, _)| key == "month");
+    if month.as_ref().is_some_and(|(_, month)| !valid_month(month)) {
+        return error(400, "Invalid timeline month");
+    }
+    let AuthorizedLink {
+        mut link,
+        credentials,
+        policy,
+    } = match app.authorize_link(&c, LinkOperation::Gallery).await {
+        Ok(access) => access,
+        Err(response) => return response,
     };
-    if access.resource.expired() {
-        return error(410, "Shared link has expired");
+    let creds = credentials.upstream();
+    let album_id = link
+        .album
+        .as_ref()
+        .map(|album| album.id.as_str())
+        .filter(|id| link.r#type == "ALBUM" && !id.is_empty());
+    if let Some((_, month)) = month {
+        let Some(id) = album_id else {
+            return error(404, "Shared album not found");
+        };
+        let mut assets = match app.upstream.gallery_month(creds, id, &month).await {
+            Ok(assets) => assets,
+            Err(err) => return err.response(),
+        };
+        assets.retain(|asset| !asset.is_trashed);
+        for asset in &mut assets {
+            asset.redact(policy.show_metadata);
+        }
+        return crate::json(
+            200,
+            &json!({"linkId":link.id, "albumId":id, "assets":assets}),
+        );
     }
-    let CheckedShare {
-        resource: mut link,
-        credentials: creds,
-        ..
-    } = access;
-    if link.r#type == "ALBUM"
-        && let Some(id) = link
-            .album
-            .as_ref()
-            .map(|a| a.id.as_str())
-            .filter(|id| !id.is_empty())
-        && let Ok(details) = app.upstream.album(&creds, id).await
-    {
-        link.album = Some(details);
+    if let Some(id) = album_id {
+        match app.upstream.gallery_album(creds, id, paged).await {
+            Ok((details, months)) => {
+                link.album = Some(details);
+                link.remaining_months = months;
+            }
+            Err(err) if paged => return err.response(),
+            Err(_) => (),
+        }
     }
-    let link = link.into_public_view(&app.config.options);
+    let link = policy.public_view(link);
     crate::json(200, &link)
 }
 
@@ -49,24 +72,20 @@ pub async fn asset(app: App, c: Credentials, _req: Request, id: &str) -> Respons
     if !valid_uuid(id) {
         return error(400, "Invalid asset ID format");
     }
-    let CheckedShare {
-        resource: link,
-        credentials: creds,
-        ..
-    } = match app.load_share(&c).await {
-        Ok(link) => link,
-        Err(err) => return err.response(),
+    let access = match app.authorize_link(&c, LinkOperation::View).await {
+        Ok(access) => access,
+        Err(response) => return response,
     };
-    if link.expired() {
-        error(410, "Shared link has expired")
-    } else {
-        match app.upstream.asset_info(&creds, id).await {
-            Ok(mut asset) => {
-                asset.redact(app.config.options.show_metadata && link.show_metadata);
-                crate::json(200, &asset)
-            }
-            Err(err) => err.response(),
+    match app
+        .upstream
+        .asset_info(access.credentials.upstream(), id)
+        .await
+    {
+        Ok(mut asset) => {
+            asset.redact(access.policy.show_metadata);
+            crate::json(200, &asset)
         }
+        Err(err) => err.response(),
     }
 }
 
@@ -109,35 +128,15 @@ pub async fn password(app: App, mut c: Credentials, req: Request) -> Response {
         return error(400, "Password too long");
     }
     c.set_password(password);
-    match app.load_share(&c).await {
-        Ok(access) => {
-            let Some(lifetime) = access
-                .resource
-                .remaining_access(MAX_AGE)
-                .map(|ttl| ttl.min(MAX_AGE))
-                .filter(|ttl| !ttl.is_zero())
-            else {
-                return error(410, "Shared link has expired");
-            };
+    match app.sign_in(&c, secure).await {
+        Ok(cookie) => {
             let mut response = crate::json(200, &json!({"valid":true}));
-            if access.credentials.password.is_empty() {
-                return response;
+            if let Some(cookie) = cookie {
+                response.headers_mut().insert(header::SET_COOKIE, cookie);
             }
-            let cookie = match app.start_share_session(&c, &access, lifetime, secure) {
-                Ok(cookie) => cookie,
-                Err(StartError::Rotated) => {
-                    return error(409, "Share session changed, retry sign-in");
-                }
-                Err(StartError::Unavailable) => {
-                    return error(503, "Unable to start a share session");
-                }
-            };
-            response.headers_mut().insert(header::SET_COOKIE, cookie);
             response
         }
-        Err(ApiError::Expired) => error(410, "Shared link has expired"),
-        Err(ApiError::Password) => error(401, "Invalid password"),
-        Err(err) => err.response(),
+        Err(response) => response,
     }
 }
 

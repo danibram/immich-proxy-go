@@ -1,5 +1,6 @@
 import csv
 import io
+import json
 import re
 import time
 import zipfile
@@ -29,12 +30,13 @@ def expect(actual, wanted):
 
 
 class Run:
-    def __init__(self, server, prefix, observations, legacy_sessions=False):
+    def __init__(self, server, prefix, observations, legacy_sessions=False, legacy_facade=False):
         self.port, self.fixture, self.spool, self.tmp = server
         self.prefix = prefix
         self.kind = "key" if prefix == "share" else "slug"
         self.observations = observations
         self.legacy_sessions = legacy_sessions
+        self.legacy_facade = legacy_facade
         self.context = ""
 
     def base(self, share):
@@ -45,6 +47,32 @@ class Run:
         self.observations[self.context, name] = comparable(reply, method, job_id, terminal)
         expect(reply.status, status)
         return reply
+
+
+def access_logs(r, log_path):
+    share_marker = "synthetic-link-marker"
+    job_marker = "dbdb0123456789ab0123456789ab0123"
+    query_marker = "synthetic-query-marker"
+    header_marker = "synthetic-header-marker"
+    path = f"/{r.prefix}/{share_marker}/api/download/jobs/{job_marker}?value={query_marker}"
+    with log_path.open() as log:
+        log.seek(0, io.SEEK_END)
+        reply = request(r.port, "GET", path, headers={"User-Agent": header_marker})
+        expect(reply.status, 404)
+        for _ in range(50):
+            line = log.readline()
+            if line:
+                entry = json.loads(line)
+                break
+            time.sleep(.02)
+        else:
+            raise AssertionError("Missing request log")
+    expect(entry["route"], "share.zip.status")
+    expect(entry["method"], "GET")
+    expect(entry["status"], 404)
+    expect(any(marker in line for marker in (share_marker, job_marker, query_marker, header_marker)), False)
+    expect(set(entry), {"bytes", "duration", "level", "method", "msg", "route",
+                        "remote_addr", "status", "timestamp"})
 
 
 def routes(r, group, global_routes):
@@ -67,8 +95,6 @@ def routes(r, group, global_routes):
                 payload = {"assetIds": [IMAGE]}
             elif pattern.endswith("/password"):
                 path, payload = r.base("locked") + ME + "/password", {"password": PASSWORD}
-            elif pattern.endswith("/upload-check"):
-                payload = {"files": []}
             elif pattern.endswith("/assets"):
                 payload, headers = b"direct", FORM
 
@@ -219,7 +245,13 @@ def password(r):
     base = r.base("locked")
     expect(r.call("locked", "GET", base + ME, 401).json(), {"passwordRequired": True})
     r.call("wrong", "POST", base + ME + "/password", 401, {"password": "other"})
+    share = r.kind + "-locked"
+    before_me = r.fixture.hits[share, ME]
+    before_login = r.fixture.hits[share, "/api/shared-links/login"]
     got = r.call("unlock", "POST", base + ME + "/password", 200, {"password": PASSWORD})
+    if not r.legacy_facade:
+        expect(r.fixture.hits[share, "/api/shared-links/login"] - before_login, 1)
+        expect(r.fixture.hits[share, ME] - before_me, int(r.fixture.version == 2))
     expect(got.json(), {"valid": True})
     cookie_name = "immich-share-password" if r.legacy_sessions else "immich-share-session"
     cookie = SimpleCookie(got.headers["set-cookie"])[cookie_name]
@@ -333,19 +365,13 @@ def transfers(r):
     checksum = "2" * 40
     got = r.call("direct", "POST", base + ASSETS, 201, data, {**FORM, "x-immich-checksum": checksum})
     expect(got.json(), {"id": IMAGE, "status": "created"})
-    expect(r.fixture.uploads[-1], (share, data, checksum))
+    expect(r.fixture.uploads[-1], (share, data, checksum if r.legacy_facade else None))
     expect(r.fixture.hits[adds] - before, int(r.fixture.version == 2))
-    duplicate = r.call("duplicate upload", "POST", base + ASSETS, 200, DUPLICATE_BYTES,
-                       {**FORM, "x-immich-checksum": DUP})
-    expect(duplicate.json(), {"id": IMAGE, "status": "duplicate"})
-    files = [{"name": "first.jpg", "checksum": DUP}, {"name": "second.jpg", "checksum": checksum}]
-    got = r.call("dedupe", "POST", base + "/api/upload-check", 200, {"files": files})
-    expect(got.json()["results"], [{**files[0], "exists": True, "assetId": IMAGE}, {**files[1], "exists": False}])
-    unavailable = {"name": "check-again.jpg", "checksum": "3" * 40}
-    got = r.call("probe unavailable", "POST", base + "/api/upload-check", 200, {"files": [unavailable]})
-    expect(got.json()["results"], [{**unavailable, "exists": False}])
-    for name, path, body, headers in (("direct", ASSETS, data, FORM), ("probe", "/api/upload-check", {"files": files}, {})):
-        r.call(name + " readonly", "POST", r.base("readonly") + path, 403, body, headers)
+    duplicate = request(r.port, "POST", base + ASSETS, DUPLICATE_BYTES,
+                        {**FORM, "x-immich-checksum": DUP})
+    expect(duplicate.status, 200)
+    expect(duplicate.json(), {"id": IMAGE, "status": "duplicate"} if r.legacy_facade else {"status": "duplicate"})
+    r.call("direct readonly", "POST", r.base("readonly") + ASSETS, 403, data, FORM)
 
 
 def chunks(r):
@@ -367,10 +393,115 @@ def chunks(r):
     r.call("released session", "POST", path, 404, TAIL, tail)
     r.call("restart", "POST", path, 204, FIRST, headers)
     r.call("final", "POST", path, 201, TAIL, tail)
-    expect(r.fixture.uploads[before:], [(r.kind + "-open", FIRST + TAIL, CHECKSUM)])
+    expect(r.fixture.uploads[before:], [(r.kind + "-open", FIRST + TAIL, CHECKSUM if r.legacy_facade else None)])
     expect([entry.name for entry in r.spool.rglob("*") if entry.is_file()], [])
     r.call("bad checksum", "POST", path, 422, b"x", {**headers, "Content-Range": "bytes 0-0/1"})
     expect([entry.name for entry in r.spool.rglob("*") if entry.is_file()], [])
+
+
+def narrow_facade(r, owner):
+    base = r.base("locked")
+    with r.fixture.lock:
+        before = r.fixture.hits.copy()
+    r.call("removed upload precheck", "POST", base + "/api/upload-check", 404, {"files": []}, owner)
+    r.call("unknown gallery path", "GET", base + "/unknown", 404, headers=owner)
+    with r.fixture.lock:
+        expect(r.fixture.hits, before)
+
+    competing_login = request(r.port, "POST", base + ME + "/password", {"password": PASSWORD})
+    expect(competing_login.status, 200)
+    other = {"Cookie": competing_login.headers["set-cookie"].split(";")[0]}
+    job = request(r.port, "POST", base + BULK, FILES, owner)
+    expect(job.status, 200)
+    job_id = job.json()["jobId"]
+    status = base + "/api/download/jobs/" + job_id
+
+    def share_reads():
+        with r.fixture.lock:
+            return {key: count for key, count in r.fixture.hits.items() if not key[1].startswith("/api/assets/")}
+
+    before = share_reads()
+    r.call("owner reads local progress", "GET", status, 200, headers=owner, job_id=job_id)
+    r.call("other session cannot read progress", "GET", status, 404, headers=other)
+    r.call("anonymous cannot read protected progress", "GET", status, 404)
+    expect(share_reads(), before)
+
+    for _ in range(120):
+        state = request(r.port, "GET", status, headers=owner).json()["status"]
+        if state != "processing":
+            break
+        time.sleep(.025)
+    expect(state, "ready")
+    r.call("archive delivery revalidates the share", "GET", status + "/file", 200, headers=owner)
+    expect(share_reads() != before, True)
+
+    upload = base + UPLOAD
+    total = MIB + len(TAIL)
+    headers = {"X-Upload-Id": "owner-chunks", "X-Upload-Filename": "upload.jpg",
+               "X-Upload-Content-Type": "image/jpeg"}
+    r.call("owner starts upload", "POST", upload, 204, FIRST,
+           {**owner, **headers, "Content-Range": f"bytes 0-{MIB-1}/{total}"})
+    tail = {**headers, "Content-Range": f"bytes {MIB}-{total-1}/{total}"}
+    r.call("second session has no local upload", "POST", upload, 404, TAIL, {**other, **tail})
+    r.call("owner completes upload", "POST", upload, 201, TAIL, {**owner, **tail})
+
+
+def bounded_zip(r):
+    base = r.base("open")
+    before = r.fixture.hits.copy()
+    r.call("ZIP body limit", "POST", base + BULK, 413, b" " * (512 * 1024 + 1),
+           {"Content-Type": "application/json"})
+    r.call("ZIP asset count limit", "POST", base + BULK, 400, {"assetIds": [IMAGE] * 10001})
+    expect(r.fixture.hits, before)
+
+
+def local_chunks(r):
+    base = r.base("open") + UPLOAD
+    share = r.kind + "-open"
+    total = 2 * MIB + len(TAIL)
+    headers = {"X-Upload-Id": "local-chunks", "X-Upload-Filename": "upload.jpg",
+               "X-Upload-Content-Type": "image/jpeg"}
+    before = r.fixture.hits[share, ME]
+    r.call("authorize first", "POST", base, 204, FIRST,
+           {**headers, "Content-Range": f"bytes 0-{MIB-1}/{total}"})
+    expect(r.fixture.hits[share, ME] - before, 1)
+    r.call("intermediate local", "POST", base, 204, FIRST,
+           {**headers, "Content-Range": f"bytes {MIB}-{2*MIB-1}/{total}"})
+    expect(r.fixture.hits[share, ME] - before, 1)
+    assets_before = r.fixture.hits[share, ASSETS]
+    r.fixture.upload_disabled.add(share)
+    try:
+        r.call("permission denied on completion", "POST", base, 403, TAIL,
+               {**headers, "Content-Range": f"bytes {2*MIB}-{total-1}/{total}"})
+    finally:
+        r.fixture.upload_disabled.remove(share)
+    expect(r.fixture.hits[share, ME] - before, 2)
+    expect(r.fixture.hits[share, ASSETS], assets_before)
+    expect(list(r.spool.iterdir()), [])
+
+
+def paged_gallery(r):
+    base = r.base("paged") + ME
+    share = r.kind + "-paged"
+    r.call("invalid month", "GET", base + "?month=2024-02-29", 400)
+    page = r.call("first page", "GET", base, 200, headers={"X-IPP-Timeline": "monthly"}).json()
+    if r.fixture.version == 2:
+        expect([a["id"] for a in page["album"]["assets"]], [IMAGE, VIDEO])
+        expect(page.get("remainingMonths"), None)
+        return
+    expect([a["id"] for a in page["album"]["assets"]], [VIDEO])
+    expect(page["remainingMonths"], ["2024-01-01", "2023-12-01"])
+    expect(r.fixture.hits[share, "/api/timeline/buckets"], 1)
+    expect(r.fixture.hits[share, "/api/timeline/bucket"], 1)
+    second = r.call("next month", "GET", base + "?month=2024-01-01", 200).json()
+    expect((second["linkId"], second["albumId"]), (page["id"], page["album"]["id"]))
+    expect([a["id"] for a in second["assets"]], [IMAGE])
+    expect(r.fixture.hits[share, "/api/timeline/bucket"], 2)
+    expect(r.fixture.hits[share, "/api/timeline/buckets"], 1)
+    older = r.call("trash ignored", "GET", base + "?month=2023-12-01", 200).json()
+    expect(older["assets"], [])
+    full = r.call("legacy list", "GET", base, 200).json()
+    expect({a["id"] for a in full["album"]["assets"]}, {IMAGE, VIDEO})
 
 
 def download(r, share):
@@ -386,7 +517,10 @@ def download(r, share):
     try:
         if share == "busy":
             expect(r.fixture.started_media.wait(2), True)
+            reads_before = r.fixture.hits[r.kind + "-" + share, ME]
             r.call("second job", "POST", base + BULK, 429, FILES)
+            if not r.legacy_facade:
+                expect(r.fixture.hits[r.kind + "-" + share, ME], reads_before)
             r.call("file before ready", "GET", base + route + "/file", 409)
             state = r.call("processing", "GET", base + route, 200, job_id=job).json()
             expect((state["progress"], state["total"], state["status"]), (0, 2, "processing"))

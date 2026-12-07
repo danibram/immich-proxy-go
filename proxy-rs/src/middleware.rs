@@ -201,6 +201,7 @@ pub fn cors(req: &Request, origins: &[String], public_url: &str) -> HeaderMap {
             "Content-Type",
             "X-Immich-Share-Key",
             "X-Immich-Share-Password",
+            "X-IPP-Timeline",
             "Origin",
         ];
         for name in header_str(req.headers(), "access-control-request-headers")
@@ -288,36 +289,6 @@ pub fn security_headers(cfg: &crate::config::Config) -> HeaderMap {
         );
     }
     headers
-}
-
-pub fn redact_query(raw: &str) -> String {
-    if raw.contains(';')
-        || raw.as_bytes().iter().enumerate().any(|(i, b)| {
-            *b == b'%'
-                && !raw
-                    .as_bytes()
-                    .get(i + 1..i + 3)
-                    .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
-        })
-    {
-        return "[unparseable]".to_owned();
-    }
-    let mut safe = url::form_urlencoded::Serializer::new(String::new());
-    for (name, value) in url::form_urlencoded::parse(raw.as_bytes()) {
-        let sensitive = matches!(
-            name.to_ascii_lowercase().as_str(),
-            "password" | "key" | "slug" | "api_key" | "apikey" | "token"
-        );
-        safe.append_pair(
-            &name,
-            if sensitive {
-                "[REDACTED]"
-            } else {
-                value.as_ref()
-            },
-        );
-    }
-    safe.finish()
 }
 
 fn compressible(headers: &HeaderMap) -> bool {
@@ -437,15 +408,5 @@ mod tests {
                 assert_eq!(decoded, plain);
             }
         }
-    }
-
-    #[test]
-    fn logs_omit_query_secrets_and_malformed_queries() {
-        assert_eq!(
-            redact_query("size=preview&KEY=secret"),
-            "size=preview&KEY=%5BREDACTED%5D"
-        );
-        assert_eq!(redact_query("value=x;password=secret"), "[unparseable]");
-        assert_eq!(redact_query("token%=secret"), "[unparseable]");
     }
 }

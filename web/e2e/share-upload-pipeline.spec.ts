@@ -1,11 +1,6 @@
-import { expect, test, type Page, type Request } from '@playwright/test';
-import { createHash, randomBytes } from 'node:crypto';
-import {
-  fetchSharedAlbumAssetCount,
-  fetchSharedAlbumContext,
-  shareApiPath,
-  uploadAssetThroughShare,
-} from './helpers/api';
+import { expect, test, type Page } from '@playwright/test';
+import { randomBytes } from 'node:crypto';
+import { shareApiPath } from './helpers/api';
 import { isIntegrationE2E, seed } from './helpers/env';
 import { openShareByKey } from './helpers/share';
 import { getUploadFixture } from './helpers/uploadFixtures';
@@ -23,10 +18,6 @@ function uniquePngFile(name: string, padBytes = 16): TestUploadFile {
     mimeType: fixture.mimeType,
     buffer: Buffer.concat([fixture.buffer, randomBytes(padBytes)]),
   };
-}
-
-function sha1Hex(buffer: Buffer): string {
-  return createHash('sha1').update(buffer).digest('hex');
 }
 
 async function openUploadModal(page: Page, shareKey: string) {
@@ -65,47 +56,30 @@ test.describe('Upload pipeline', () => {
     await expect(page.getByTestId('upload-summary')).toHaveText('4 uploaded');
   });
 
-  test('re-selecting already-uploaded files transfers zero bytes', async ({ page }) => {
+  test('Immich reports duplicates after receiving the selected files', async ({ page }) => {
     const shareKey = seed.overrideOnKey();
     test.skip(!shareKey, 'OVERRIDE_ON_SHARE_KEY required');
 
     const files = [1, 2, 3].map((i) => uniquePngFile(`dup-${i}.png`, 64 * 1024));
-    const totalBytes = files.reduce((sum, f) => sum + f.buffer.byteLength, 0);
-
-    const uploadRequests: Request[] = [];
-    page.on('request', (request) => {
-      if (request.method() === 'POST' && /\/api\/assets$/.test(request.url())) {
-        uploadRequests.push(request);
+    const uploadReplies: number[] = [];
+    page.on('response', (response) => {
+      if (response.request().method() === 'POST' && /\/api\/assets$/.test(response.url())) {
+        uploadReplies.push(response.status());
       }
     });
-    const uploadedBytes = async () => {
-      let total = 0;
-      for (const request of uploadRequests) {
-        const headers = await request.allHeaders();
-        total += Number(headers['content-length'] ?? 0);
-      }
-      return total;
-    };
 
     await openUploadModal(page, shareKey);
-    await page.locator('input[type="file"]').setInputFiles(files);
-    await expect(page.getByText('Clear completed (3)')).toBeVisible({ timeout: 60_000 });
-    expect(uploadRequests.length).toBe(3);
-    const firstRoundBytes = await uploadedBytes();
-    expect(firstRoundBytes).toBeGreaterThan(totalBytes);
+    const fileInput = page.locator('input[type="file"]');
+    await fileInput.setInputFiles(files);
+    await expect(tilesWithStatus(page, 'done')).toHaveCount(3, { timeout: 60_000 });
+    expect(uploadReplies).toEqual([201, 201, 201]);
 
     await page.getByText('Clear completed (3)').click();
-    await page.locator('input[type="file"]').setInputFiles(files);
-
-    await expect(tilesWithStatus(page, 'duplicate')).toHaveCount(3, { timeout: 10_000 });
-    await expect(page.getByText('Already in album').first()).toBeVisible();
-    await expect(page.getByTestId('upload-summary')).toHaveText('3 already in album');
-    expect(uploadRequests.length).toBe(3);
-    expect(await uploadedBytes()).toBe(firstRoundBytes);
-
-    const savings = `re-selecting 3 files (${totalBytes} payload bytes) caused 0 upload POSTs and 0 bytes on the wire (round 1: 3 POSTs, ${firstRoundBytes} bytes incl. multipart framing)`;
-    test.info().annotations.push({ type: 'dedupe-savings', description: savings });
-    console.log(`[dedupe-savings] ${savings}`);
+    await fileInput.setInputFiles(files);
+    await expect(tilesWithStatus(page, 'duplicate')).toHaveCount(3, { timeout: 60_000 });
+    await expect(page.getByText('Duplicate file').first()).toBeVisible();
+    await expect(page.getByTestId('upload-summary')).toHaveText('3 duplicates');
+    expect(uploadReplies).toEqual([201, 201, 201, 200, 200, 200]);
   });
 
   test('offline pauses the queue without failures; online resumes it', async ({
@@ -188,55 +162,11 @@ test.describe('Upload pipeline', () => {
     await expect(page.getByTestId('upload-summary')).toHaveText('3 uploaded');
   });
 
-  test('upload-check pins the checksum-probe contract against the running Immich', async ({
-    request,
-  }) => {
+  test('the retired pre-upload check returns 404', async ({ request }) => {
     const shareKey = seed.overrideOnKey();
     test.skip(!shareKey, 'OVERRIDE_ON_SHARE_KEY required');
-    const route = { prefix: 'share' as const, identifier: shareKey };
-
-    const file = uniquePngFile('probe-pin.png');
-    const checksum = sha1Hex(file.buffer);
-    const album = await fetchSharedAlbumContext(request, route);
-
-    let response = await request.post(shareApiPath(route, '/upload-check'), {
-      data: { files: [{ name: file.name, checksum }] },
-    });
-    expect(response.status()).toBe(200);
-    let body = (await response.json()) as {
-      results: Array<{ exists: boolean; assetId?: string }>;
-    };
-    expect(body.results).toHaveLength(1);
-    expect(body.results[0].exists).toBe(false);
-    expect(await fetchSharedAlbumAssetCount(request, route, album.albumId)).toBe(
-      album.assetCount
-    );
-
-    const uploaded = await uploadAssetThroughShare(request, route, {
-      filename: file.name,
-      mimeType: file.mimeType,
-      buffer: file.buffer,
-    });
-    response = await request.post(shareApiPath(route, '/upload-check'), {
-      data: { files: [{ name: file.name, checksum }] },
-    });
-    expect(response.status()).toBe(200);
-    body = (await response.json()) as typeof body;
-    expect(body.results[0].exists).toBe(true);
-    expect(body.results[0].assetId).toBe(uploaded.id);
-
-    response = await request.post(shareApiPath(route, '/upload-check'), {
-      data: { files: [{ name: 'x.png', checksum: 'not-a-sha1' }] },
-    });
-    expect(response.status()).toBe(400);
-
-    const oversized = Array.from({ length: 501 }, (_, i) => ({
-      name: `f${i}.png`,
-      checksum,
-    }));
-    response = await request.post(shareApiPath(route, '/upload-check'), {
-      data: { files: oversized },
-    });
-    expect(response.status()).toBe(400);
+    const path = shareApiPath({ prefix: 'share', identifier: shareKey }, '/upload-check');
+    const response = await request.post(path, { data: { files: [] } });
+    expect(response.status()).toBe(404);
   });
 });

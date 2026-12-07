@@ -19,7 +19,7 @@ pub type App = Arc<AppState>;
 
 pub struct AppState {
     pub config: config::Config,
-    pub(crate) share_sessions: share::sessions::Sessions,
+    pub(crate) share_access: share::ShareAccess,
     pub web_dir: PathBuf,
     pub upstream: immich::Upstream,
     pub uploads: upload::Store,
@@ -31,15 +31,17 @@ impl AppState {
         config: config::Config,
         web_dir: PathBuf,
     ) -> Result<App, Box<dyn std::error::Error>> {
-        let upstream = immich::Upstream::new(&config.immich.url)?;
+        let upstream =
+            immich::Upstream::new(&config.immich.url, &config.immich.media_redirect_origins)?;
         let uploads = upload::Store::new(&config);
+        let downloads = download::Jobs::new(config.security.max_concurrent_download_jobs);
         Ok(Arc::new(Self {
             config,
             web_dir,
             upstream,
-            share_sessions: Default::default(),
+            share_access: Default::default(),
             uploads,
-            downloads: Default::default(),
+            downloads,
         }))
     }
 }

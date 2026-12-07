@@ -5,6 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.23.0] - 2026-12-07
+
+### Security
+
+- Access logs use fixed route names and omit URLs and request headers. Share keys, slugs and query credentials stay out of request logs.
+- ZIP progress and upload chunks are scoped to the visitor who started the transfer. The proxy checks current permissions before serving the ZIP or forwarding a completed upload.
+- Immich media redirects can forward only the required range header to a configured storage origin. The proxy keeps share credentials on the Immich origin.
+
+### Performance
+
+- The gallery loads large Immich v3 albums one month at a time. Older clients can still request the complete album.
+- Uploads check the share at the start and before forwarding. Intermediate chunks use the local upload session.
+- ZIP requests have a 512 KiB body limit and a 10,000-asset cap. The proxy reserves a job slot before loading the album.
+
+### Upgrading
+
+- Upload clients should submit files through the upload endpoint. The old upload-check route has been removed. Immich still detects duplicates during upload.
+- Log consumers should use the new `route` field. The proxy now reports the duration in seconds as a number, along with status and response bytes.
+
 ## [1.22.0] - 2026-12-06
 
 ### Security

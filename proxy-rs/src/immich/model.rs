@@ -120,6 +120,8 @@ pub(crate) struct SharedLink {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) album: Option<Album>,
     pub(crate) assets: Option<Vec<Asset>>,
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) remaining_months: Vec<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -195,19 +197,20 @@ impl SharedLink {
         &self,
         maximum: std::time::Duration,
     ) -> Option<std::time::Duration> {
-        match &self.expires_at {
-            Some(end) => (DateTime::parse_from_rfc3339(&end.0).ok()?
-                - chrono::Utc::now().fixed_offset())
-            .to_std()
-            .ok(),
-            None => Some(maximum),
+        if self.expires_at.is_none() {
+            return Some(maximum);
         }
+        (self.access_deadline()? - chrono::Utc::now().fixed_offset())
+            .to_std()
+            .ok()
+    }
+
+    pub(crate) fn access_deadline(&self) -> Option<DateTime<FixedOffset>> {
+        DateTime::parse_from_rfc3339(&self.expires_at.as_ref()?.0).ok()
     }
 
     pub(crate) fn expired(&self) -> bool {
-        self.expires_at
-            .as_ref()
-            .and_then(|t| DateTime::parse_from_rfc3339(&t.0).ok())
+        self.access_deadline()
             .is_some_and(|t| t < chrono::Utc::now())
     }
 
