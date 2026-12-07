@@ -9,8 +9,8 @@ import {
   unregisterPage,
   unregisterShareContext,
 } from '~/analytics';
-import { api, openShareApi, PasswordRequiredError } from '~/api/client';
-import type { Asset } from '~/api/types';
+import { api, ApiError, openShareApi, PasswordRequiredError } from '~/api/client';
+import type { Asset, SharedLink } from '~/api/types';
 import { t } from '~/i18n';
 import AssetTimeline from '~/components/AssetTimeline';
 import AssetViewer from '~/components/AssetViewer';
@@ -27,15 +27,19 @@ import {
   error,
   getSelectedAssets,
   isLoading,
+  isSelectionMode,
   passwordRequired,
   selectedAsset,
+  selectedAssetIndex,
   selectAsset,
+  selectAll,
   setError,
   setIsLoading,
   setLoadedSharedLink,
   setPasswordRequired,
   setSharedLink,
   sharedLink,
+  shareCapabilities,
 } from '~/store/share';
 import { canAddPhotos, isUploadableMediaType } from '~/upload/intake';
 import {
@@ -45,6 +49,21 @@ import {
 } from '~/utils/bulkDownload';
 import { formatAlbumDateRange } from '~/utils/dateUtils';
 import { assetIdFromHash } from '~/utils/viewerDeepLink';
+
+function appendGalleryMonth(link: SharedLink, assets: Asset[]): SharedLink {
+  if (!link.album || !link.remainingMonths?.length) return link;
+  const known = new Set(link.album.assets.map(asset => asset.id));
+  const added = assets.filter(asset => {
+    if (known.has(asset.id)) return false;
+    known.add(asset.id);
+    return true;
+  });
+  return {
+    ...link,
+    remainingMonths: link.remainingMonths.slice(1),
+    album: { ...link.album, assets: [...link.album.assets, ...added] },
+  };
+}
 
 export default function SharePage() {
   const params = useParams();
@@ -62,6 +81,12 @@ export function ShareExperience(props: { shareKey?: string }) {
   const [isDraggingFiles, setIsDraggingFiles] = createSignal(false);
   const [collapsed, setCollapsed] = createSignal(false);
   const [scrollEl, setScrollEl] = createSignal<HTMLDivElement>();
+  const [monthTrigger, setMonthTrigger] = createSignal<HTMLDivElement>();
+  const [loadingMonth, setLoadingMonth] = createSignal(false);
+  const [monthFailed, setMonthFailed] = createSignal(false);
+  const [selectingAll, setSelectingAll] = createSignal(false);
+  const remainingMonths = () => sharedLink()?.remainingMonths ?? [];
+  let monthRequest: { load: AbortController; result: Promise<boolean> } | undefined;
 
   let activeLoad: AbortController | undefined;
   let uploadActions: UploadModalActions | undefined;
@@ -127,12 +152,125 @@ export function ShareExperience(props: { shareKey?: string }) {
     if (canDropFiles()) uploadActions?.addFiles(files);
   }
 
+  function endShare(load: AbortController, needsPassword: boolean) {
+    if (load !== activeLoad || load.signal.aborted) return;
+    load.abort();
+    batch(() => {
+      setLoadedSharedLink(null);
+      clearFileDrag();
+      setShowUploadModal(false);
+      setDownloadState(emptyDownloadState());
+      setPasswordRequired(needsPassword);
+      setError(needsPassword ? null : t().share.accessEnded);
+    });
+    unregisterShareContext();
+  }
+
+  function loadMore(): Promise<boolean> {
+    const load = activeLoad;
+    const link = sharedLink();
+    const month = link?.remainingMonths?.[0];
+    if (!load || load.signal.aborted || !link?.album || !month) return Promise.resolve(false);
+    if (monthRequest?.load === load) return monthRequest.result;
+    setMonthFailed(false);
+    setLoadingMonth(true);
+    const result = api.getGalleryMonth(month, load.signal).then(page => {
+      if (load.signal.aborted) return false;
+      if (page.linkId !== link.id || page.albumId !== link.album?.id) {
+        endShare(load, false);
+        return false;
+      }
+      const current = sharedLink();
+      if (!current?.album || current.id !== link.id || current.remainingMonths?.[0] !== month) return false;
+      setSharedLink(appendGalleryMonth(current, page.assets));
+      return true;
+    }).catch((err: unknown) => {
+      if (!load.signal.aborted) {
+        if (err instanceof PasswordRequiredError || (err instanceof ApiError && [401, 403, 404, 410].includes(err.status))) {
+          endShare(load, err instanceof PasswordRequiredError || (err instanceof ApiError && err.status === 401));
+        } else {
+          setMonthFailed(true);
+        }
+      }
+      return false;
+    }).finally(() => {
+      if (monthRequest?.load === load) {
+        monthRequest = undefined;
+        setLoadingMonth(false);
+      }
+    });
+    monthRequest = { load, result };
+    return result;
+  }
+
+  createEffect(() => {
+    const trigger = monthTrigger();
+    const root = scrollEl();
+    if (!trigger || !root || !remainingMonths().length || loadingMonth() || monthFailed()) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) void loadMore();
+    }, { root, rootMargin: '400px 0px' });
+    observer.observe(trigger);
+    onCleanup(() => observer.disconnect());
+  });
+
+  createEffect(() => {
+    if (selectedAsset() && remainingMonths().length && selectedAssetIndex() >= assets().length - 2
+        && !loadingMonth() && !monthFailed()) void loadMore();
+  });
+
+  async function refreshAfterUpload() {
+    const load = activeLoad;
+    const current = sharedLink();
+    if (!load || load.signal.aborted || !current) return;
+    const cutoff = current.remainingMonths?.[0];
+    let refreshed = demo
+      ? await demo.getSharedLink(load.signal)
+      : await api.getSharedLink(load.signal, Boolean(cutoff));
+    if (load.signal.aborted) return;
+    if (refreshed.id !== current.id || refreshed.album?.id !== current.album?.id) {
+      endShare(load, false);
+      return;
+    }
+    if (cutoff) {
+      for (let month = refreshed.remainingMonths?.[0]; month && month > cutoff; month = refreshed.remainingMonths?.[0]) {
+        const page = await api.getGalleryMonth(month, load.signal);
+        if (load.signal.aborted) return;
+        if (page.linkId !== refreshed.id || page.albumId !== refreshed.album?.id) {
+          endShare(load, false);
+          return;
+        }
+        refreshed = appendGalleryMonth(refreshed, page.assets);
+      }
+    }
+    if (!load.signal.aborted) setSharedLink(refreshed);
+  }
+
+  async function selectWholeAlbum() {
+    const load = activeLoad;
+    if (!load || selectingAll()) return;
+    setSelectingAll(true);
+    try {
+      while (remainingMonths().length && !load.signal.aborted && isSelectionMode()) {
+        if (!await loadMore()) return;
+      }
+      if (!load.signal.aborted && isSelectionMode()) selectAll();
+    } finally {
+      if (activeLoad === load) setSelectingAll(false);
+    }
+  }
+
   async function loadSharedLink(key = props.shareKey) {
     if (!demo && !key) return;
 
     activeLoad?.abort();
     const controller = new AbortController();
     activeLoad = controller;
+    monthRequest = undefined;
+    setLoadingMonth(false);
+    setMonthFailed(false);
+    setSelectingAll(false);
     clearFileDrag();
     if (!demo && key) {
       const shareType = window.location.pathname.startsWith('/s/') ? 's' : 'share';
@@ -144,28 +282,18 @@ export function ShareExperience(props: { shareKey?: string }) {
     setSharedLink(null);
 
     try {
-      const link = await (demo ?? api).getSharedLink(controller.signal);
+      const requestedAssetId = assetIdFromHash(window.location.hash);
+      const link = demo
+        ? await demo.getSharedLink(controller.signal)
+        : await api.getSharedLink(controller.signal, !requestedAssetId);
       if (controller.signal.aborted || props.shareKey !== key) return;
 
       setLoadedSharedLink(link);
       if (demo) return;
-      const stopWatching = watchShareAccess(link, (needsPassword) => {
-        if (controller.signal.aborted || props.shareKey !== key) return;
-        controller.abort();
-        batch(() => {
-          setLoadedSharedLink(null);
-          clearFileDrag();
-          setShowUploadModal(false);
-          setDownloadState(emptyDownloadState());
-          setPasswordRequired(needsPassword);
-          setError(needsPassword ? null : t().share.accessEnded);
-        });
-        unregisterShareContext();
-      });
+      const stopWatching = watchShareAccess(link, needsPassword => endShare(controller, needsPassword));
       controller.signal.addEventListener('abort', stopWatching, { once: true });
-      const count = assets().length;
+      const count = shareCapabilities().assetCount;
 
-      const requestedAssetId = assetIdFromHash(window.location.hash);
       if (requestedAssetId) {
         const assetIndex = assets().findIndex((asset) => asset.id === requestedAssetId);
         if (assetIndex >= 0) {
@@ -282,22 +410,33 @@ export function ShareExperience(props: { shareKey?: string }) {
               collapsed={collapsed()}
               onUploadClick={() => demo ? setShowUploadModal(true) : uploadActions?.openPicker()}
               onDownloadSelected={() => runDownload(getSelectedAssets(), 'selection')}
+              onSelectAll={selectWholeAlbum}
+              selectingAll={selectingAll()}
             />
 
             <div class="gallery" data-testid="share-gallery">
               <Show
                 when={assets().length > 0}
                 fallback={
-                  <div class="gallery-foot gallery-empty">
-                    <div class="gallery-empty-icon">
-                      <Images size={40} color="var(--fg-3)" stroke-width={1.5} />
+                  <Show when={remainingMonths().length === 0}>
+                    <div class="gallery-foot gallery-empty">
+                      <div class="gallery-empty-icon">
+                        <Images size={40} color="var(--fg-3)" stroke-width={1.5} />
+                      </div>
+                      <h2 class="gallery-empty-title">{t().share.emptyTitle}</h2>
+                      <p class="gallery-empty-text">{t().share.emptyText}</p>
                     </div>
-                    <h2 class="gallery-empty-title">{t().share.emptyTitle}</h2>
-                    <p class="gallery-empty-text">{t().share.emptyText}</p>
-                  </div>
+                  </Show>
                 }
               >
                 <AssetTimeline scrollContainer={scrollEl} />
+              </Show>
+              <Show when={remainingMonths().length > 0}>
+                <div class="gallery-foot" ref={setMonthTrigger}>
+                  <button type="button" class="landing-btn" disabled={loadingMonth()} onClick={() => void loadMore()}>
+                    {loadingMonth() ? t().share.loadingMonth : monthFailed() ? t().share.retryMonth : t().share.loadMore}
+                  </button>
+                </div>
               </Show>
             </div>
           </div>
@@ -319,6 +458,7 @@ export function ShareExperience(props: { shareKey?: string }) {
             isOpen={showUploadModal()}
             onOpen={() => setShowUploadModal(true)}
             onClose={() => setShowUploadModal(false)}
+            onRefresh={refreshAfterUpload}
           />
 
           <DownloadProgress

@@ -21,6 +21,7 @@ pub struct Config {
 #[derive(Clone, Deserialize)]
 pub struct ImmichConfig {
     pub url: String,
+    pub media_redirect_origins: Vec<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -109,7 +110,7 @@ impl PostHogConfig {
 
 fn defaults() -> Value {
     json!({
-        "immich": {"url": "http://localhost:2283"},
+        "immich": {"url": "http://localhost:2283", "media_redirect_origins": []},
         "proxy": {"port": 3000, "public_url": ""},
         "options": {
             "allow_download": true, "show_metadata": true, "cache_ttl": 3600,

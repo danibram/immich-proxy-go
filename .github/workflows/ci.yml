@@ -27,7 +27,7 @@ jobs:
       - name: Check the HTTP contract against Immich v2 and v3 fixtures
         run: |
           cargo build --locked --manifest-path reference/proxy-rs/Cargo.toml --target-dir "$RUNNER_TEMP/reference-target"
-          python3 e2e/contract/run.py --server proxy-rs/target/debug/immich-public-proxy --reference "$RUNNER_TEMP/reference-target/debug/immich-public-proxy" --legacy-reference-cookies
+          python3 e2e/contract/run.py --server proxy-rs/target/debug/immich-public-proxy --reference "$RUNNER_TEMP/reference-target/debug/immich-public-proxy" --legacy-reference-cookies --legacy-reference-facade
 
   test-frontend:
     name: Frontend (Node)

@@ -10,6 +10,7 @@ use std::{
 };
 
 use axum::{body::Body, http::StatusCode};
+use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -22,22 +23,37 @@ use super::{
     metadata::{Metadata, Range, valid_id},
 };
 
+use crate::share::{ShareOwner, ShareRef};
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(super) struct Key {
-    pub slug: bool,
-    pub share: String,
+    pub share: ShareRef,
     pub id: String,
+    pub owner: ShareOwner,
+}
+
+pub(super) struct Start {
+    pub meta: Metadata,
+    pub link_id: String,
+    pub expires_at: Option<DateTime<FixedOffset>>,
 }
 
 pub(super) struct Session {
     pub meta: Metadata,
     pub chunk_size: u64,
+    pub link_id: String,
+    expires_at: Option<DateTime<FixedOffset>>,
     dir: PathBuf,
     bytes: AtomicU64,
     used: Arc<AtomicU64>,
 }
 
 impl Session {
+    pub(super) fn expired(&self) -> bool {
+        self.expires_at
+            .is_some_and(|deadline| Utc::now() >= deadline)
+    }
+
     pub fn chunk(&self, index: u64) -> PathBuf {
         self.dir.join(format!("{index}.chunk"))
     }
@@ -170,7 +186,9 @@ impl Spool {
             .live
             .lock()
             .unwrap()
-            .extract_if(|_, entry| entry.last_write.elapsed() >= self.ttl)
+            .extract_if(|_, entry| {
+                entry.last_write.elapsed() >= self.ttl || entry.session.expired()
+            })
             .collect();
         drop(stale);
     }
@@ -180,11 +198,13 @@ impl Spool {
         drop(removed);
     }
 
-    fn create(&self, meta: Metadata) -> Result<Live, Fault> {
+    fn create(&self, start: Start) -> Result<Live, Fault> {
         let dir = self.root.join(format!("upload-{}", Uuid::new_v4()));
         private_dir(&dir, false).map_err(|_| Fault::internal("Failed to create upload session"))?;
         let session = Arc::new(Session {
-            meta,
+            meta: start.meta,
+            link_id: start.link_id,
+            expires_at: start.expires_at,
             dir,
             chunk_size: self.chunk_size,
             bytes: AtomicU64::default(),
@@ -199,30 +219,31 @@ impl Spool {
         })
     }
 
-    pub fn begin(
-        &self,
-        key: Key,
-        range: Range,
-        meta: Option<Metadata>,
-    ) -> Result<Write<'_>, Fault> {
+    pub fn begin(&self, key: Key, range: Range, start: Option<Start>) -> Result<Write<'_>, Fault> {
         let mut live = self.live.lock().unwrap();
+        if live
+            .get(&key)
+            .is_some_and(|entry| entry.last_write.elapsed() >= self.ttl || entry.session.expired())
+        {
+            live.remove(&key);
+        }
         if !live.contains_key(&key) {
-            let meta = meta.ok_or_else(Fault::missing)?;
+            let start = start.ok_or_else(Fault::missing)?;
             if live.len() >= self.sessions
-                || live
-                    .keys()
-                    .filter(|k| k.share == key.share && k.slug == key.slug)
-                    .count()
-                    >= self.per_share
+                || live.keys().filter(|k| k.share == key.share).count() >= self.per_share
             {
                 return Err(Fault::new(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many uploads in progress, try again shortly",
                 ));
             }
-            live.insert(key.clone(), self.create(meta)?);
+            live.insert(key.clone(), self.create(start)?);
         }
         let entry = live.get_mut(&key).unwrap();
+        if entry.session.expired() {
+            live.remove(&key);
+            return Err(Fault::missing());
+        }
         if range.total != entry.session.meta.size {
             return Err(if range.index == 0 {
                 Fault::new(
@@ -358,7 +379,7 @@ impl Write<'_> {
         let mut live = self.spool.live.lock().unwrap();
         let entry = live
             .get_mut(&self.key)
-            .filter(|e| Arc::ptr_eq(&e.session, &self.session))
+            .filter(|e| Arc::ptr_eq(&e.session, &self.session) && !e.session.expired())
             .ok_or_else(Fault::missing)?;
         if self.reserved > 0 {
             fs::rename(&self.temp, self.session.chunk(self.range.index)).map_err(disk_error)?;

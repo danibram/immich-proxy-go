@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::Credentials;
+use super::{Credentials, ShareRef};
 use crate::immich::Revocation;
 
 const COOKIE_NAME: &str = "immich-share-session";
@@ -46,8 +46,7 @@ impl SessionUse {
 }
 
 struct Session {
-    key: String,
-    slug: bool,
+    share: ShareRef,
     password: String,
     authorized_at: Instant,
     expires: Instant,
@@ -74,8 +73,7 @@ fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
 impl Sessions {
     pub(crate) fn resolve(
         &self,
-        key: &str,
-        slug: bool,
+        share: ShareRef,
         headers: &HeaderMap,
     ) -> (Credentials, Option<HeaderValue>) {
         let now = Instant::now();
@@ -84,16 +82,11 @@ impl Sessions {
             .and_then(|token| URL_SAFE_NO_PAD.decode(token.trim_matches('"')).ok())
             .and_then(|bytes| bytes.try_into().ok())
             .map(SessionId)
-            .and_then(|id| self.lookup(id, key, slug, now));
+            .and_then(|id| self.lookup(id, &share, now));
 
-        let mut credentials = Credentials {
-            key: key.to_owned(),
-            slug,
-            request_started: Some(now),
-            ..Default::default()
-        };
+        let mut credentials = Credentials::new(share, now);
         if let Some((id, password, expires)) = session {
-            credentials.password = password;
+            credentials.set_password(password);
             credentials.session = SessionUse::Authenticated { id, expires };
         }
         if let Some(password) = headers
@@ -108,7 +101,7 @@ impl Sessions {
             .then(|| {
                 HeaderValue::from_str(&format!(
                     "{LEGACY_COOKIE}=; Path={}; Max-Age=0; HttpOnly; SameSite=Strict",
-                    credentials.cookie_path()
+                    credentials.share().cookie_path()
                 ))
                 .ok()
             })
@@ -129,7 +122,7 @@ impl Sessions {
         let secure = if secure { "; Secure" } else { "" };
         HeaderValue::from_str(&format!(
             "{COOKIE_NAME}={token}; Path={}; Max-Age={max_age}; HttpOnly{secure}; SameSite=Strict",
-            credentials.cookie_path()
+            credentials.share().cookie_path()
         ))
         .map_err(|_| StartError::Unavailable)
     }
@@ -166,9 +159,8 @@ impl Sessions {
         sessions.insert(
             id,
             Session {
-                key: credentials.key.clone(),
-                slug: credentials.slug,
-                password: credentials.password.clone(),
+                share: credentials.share().clone(),
+                password: credentials.upstream().password().to_owned(),
                 authorized_at,
                 expires: now + lifetime,
             },
@@ -176,16 +168,26 @@ impl Sessions {
         Ok(id)
     }
 
+    pub(crate) fn is_active(&self, c: &Credentials) -> bool {
+        let SessionUse::Authenticated { id, .. } = c.session else {
+            return true;
+        };
+        self.0
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|session| &session.share == c.share() && session.expires > Instant::now())
+    }
+
     fn lookup(
         &self,
         id: SessionId,
-        key: &str,
-        slug: bool,
+        share: &ShareRef,
         now: Instant,
     ) -> Option<(SessionId, String, Instant)> {
         let sessions = self.0.lock().unwrap();
         let session = sessions.get(&id)?;
-        (session.key == key && session.slug == slug && session.expires > now)
+        (&session.share == share && session.expires > now)
             .then(|| (id, session.password.clone(), session.expires))
     }
 
@@ -210,9 +212,7 @@ impl Sessions {
             }
             Revocation::ProtectedLink | Revocation::Link => {
                 self.0.lock().unwrap().retain(|_, session| {
-                    session.authorized_at > checked_at
-                        || session.key != credentials.key
-                        || session.slug != credentials.slug
+                    session.authorized_at > checked_at || &session.share != credentials.share()
                 })
             }
         }
@@ -239,11 +239,10 @@ mod tests {
     use super::*;
 
     fn credentials() -> Credentials {
-        Credentials {
-            key: "shared-album".into(),
-            password: "fixture-password".into(),
-            ..Default::default()
-        }
+        let mut credentials =
+            Credentials::new(ShareRef::Key("shared-album".into()), Instant::now());
+        credentials.set_password("fixture-password".into());
+        credentials
     }
 
     #[test]
@@ -253,19 +252,30 @@ mod tests {
         let id = sessions.issue(&credentials(), MAX_AGE, now, now).unwrap();
         assert_eq!(URL_SAFE_NO_PAD.encode(id.0).len(), 43);
         assert_eq!(
-            sessions.lookup(id, "shared-album", false, now).unwrap().1,
+            sessions
+                .lookup(id, &ShareRef::Key("shared-album".into()), now)
+                .unwrap()
+                .1,
             "fixture-password"
         );
-        assert!(sessions.lookup(id, "other-album", false, now).is_none());
-        assert!(sessions.lookup(id, "shared-album", true, now).is_none());
         assert!(
             sessions
-                .lookup(id, "shared-album", false, now + MAX_AGE)
+                .lookup(id, &ShareRef::Key("other-album".into()), now)
+                .is_none()
+        );
+        assert!(
+            sessions
+                .lookup(id, &ShareRef::Slug("shared-album".into()), now)
+                .is_none()
+        );
+        assert!(
+            sessions
+                .lookup(id, &ShareRef::Key("shared-album".into()), now + MAX_AGE)
                 .is_none()
         );
         assert!(
             Sessions::default()
-                .lookup(id, "shared-album", false, now)
+                .lookup(id, &ShareRef::Key("shared-album".into()), now)
                 .is_none()
         );
         sessions.sweep(now + MAX_AGE);
@@ -296,8 +306,8 @@ mod tests {
                 .any(|result| matches!(result, Err(StartError::Rotated)))
         );
         let next = concurrent.into_iter().find_map(Result::ok).unwrap();
-        assert!(sessions.lookup(first, &c.key, c.slug, now).is_none());
-        assert!(sessions.lookup(next, &c.key, c.slug, now).is_some());
+        assert!(sessions.lookup(first, c.share(), now).is_none());
+        assert!(sessions.lookup(next, c.share(), now).is_some());
     }
 
     #[test]
@@ -310,7 +320,7 @@ mod tests {
             sessions.issue(&c, MAX_AGE, now, now).unwrap();
         }
         assert!(sessions.issue(&c, MAX_AGE, now, now).is_err());
-        assert!(sessions.lookup(first, &c.key, c.slug, now).is_some());
+        assert!(sessions.lookup(first, c.share(), now).is_some());
         assert!(
             sessions
                 .issue(&c, MAX_AGE, now + MAX_AGE, now + MAX_AGE)
@@ -325,10 +335,8 @@ mod tests {
         let c = credentials();
         let first = sessions.issue(&c, MAX_AGE, now, now).unwrap();
         let second = sessions.issue(&c, MAX_AGE, now, now).unwrap();
-        let other = Credentials {
-            slug: true,
-            ..c.clone()
-        };
+        let mut other = Credentials::new(ShareRef::Slug("shared-album".into()), now);
+        other.set_password("fixture-password".into());
         let untouched = sessions.issue(&other, MAX_AGE, now, now).unwrap();
         let override_password = Credentials {
             session: SessionUse::ReplacedByPassword(first),
@@ -336,21 +344,17 @@ mod tests {
         };
 
         sessions.invalidate(&override_password, Revocation::Credential, now);
-        assert!(sessions.lookup(first, &c.key, c.slug, now).is_some());
+        assert!(sessions.lookup(first, c.share(), now).is_some());
 
         let latest = now + Duration::from_secs(1);
         let renewed = sessions.issue(&c, MAX_AGE, latest, latest).unwrap();
         let late = sessions.issue(&c, MAX_AGE, latest, now).unwrap();
         sessions.invalidate(&c, Revocation::ProtectedLink, now);
-        assert!(sessions.lookup(first, &c.key, c.slug, now).is_none());
-        assert!(sessions.lookup(second, &c.key, c.slug, now).is_none());
-        assert!(
-            sessions
-                .lookup(untouched, &other.key, other.slug, now)
-                .is_some()
-        );
-        assert!(sessions.lookup(renewed, &c.key, c.slug, latest).is_some());
-        assert!(sessions.lookup(late, &c.key, c.slug, latest).is_none());
+        assert!(sessions.lookup(first, c.share(), now).is_none());
+        assert!(sessions.lookup(second, c.share(), now).is_none());
+        assert!(sessions.lookup(untouched, other.share(), now).is_some());
+        assert!(sessions.lookup(renewed, c.share(), latest).is_some());
+        assert!(sessions.lookup(late, c.share(), latest).is_none());
     }
 
     #[test]
@@ -360,8 +364,8 @@ mod tests {
             "x-immich-share-password",
             HeaderValue::from_bytes("café".as_bytes()).unwrap(),
         );
-        let (credentials, _) = Sessions::default().resolve("album", false, &headers);
-        assert_eq!(credentials.password, "café");
+        let (credentials, _) = Sessions::default().resolve(ShareRef::Key("album".into()), &headers);
+        assert_eq!(credentials.upstream().password(), "café");
     }
 
     #[test]
@@ -377,8 +381,8 @@ mod tests {
         };
         sessions.confirm(&c, confirmed);
         sessions.invalidate(&c, Revocation::Credential, started);
-        assert!(sessions.lookup(id, &c.key, c.slug, confirmed).is_some());
+        assert!(sessions.lookup(id, c.share(), confirmed).is_some());
         sessions.invalidate(&c, Revocation::Credential, confirmed);
-        assert!(sessions.lookup(id, &c.key, c.slug, confirmed).is_none());
+        assert!(sessions.lookup(id, c.share(), confirmed).is_none());
     }
 }

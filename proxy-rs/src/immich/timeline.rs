@@ -1,3 +1,4 @@
+use super::UpstreamAccess;
 use axum::http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 
@@ -5,12 +6,11 @@ use crate::{
     immich::Upstream,
     immich::model::{self, bucket::Bucket},
     immich::{ApiError, Operation, ShareReadError},
-    share::Credentials,
 };
 
 async fn get<T: serde::de::DeserializeOwned>(
     upstream: &Upstream,
-    c: &Credentials,
+    c: &UpstreamAccess,
     path: &str,
     query: &[(&str, &str)],
 ) -> Result<T, ShareReadError> {
@@ -35,21 +35,46 @@ async fn get<T: serde::de::DeserializeOwned>(
     response.json().await.map_err(|_| ApiError::Internal.into())
 }
 
+#[derive(Deserialize)]
+struct BucketRef {
+    #[serde(rename = "timeBucket", default)]
+    time_bucket: Option<String>,
+}
+
+pub(crate) fn valid_month(month: &str) -> bool {
+    month.len() == 10
+        && month.ends_with("-01")
+        && chrono::NaiveDate::parse_from_str(month, "%Y-%m-%d").is_ok()
+}
+
+async fn read_month(
+    upstream: &Upstream,
+    c: &UpstreamAccess,
+    album_id: &str,
+    month: &str,
+    assets: &mut Vec<model::Asset>,
+) -> Result<(), ShareReadError> {
+    let columns: Bucket = get(
+        upstream,
+        c,
+        "/api/timeline/bucket",
+        &[("albumId", album_id), ("timeBucket", month)],
+    )
+    .await?;
+    columns.append(assets)?;
+    Ok(())
+}
+
 async fn fetch_album(
     upstream: &Upstream,
-    c: &Credentials,
+    c: &UpstreamAccess,
     album_id: &str,
-) -> Result<model::Album, ShareReadError> {
-    #[derive(Deserialize)]
-    struct BucketRef {
-        #[serde(rename = "timeBucket", default)]
-        time_bucket: Option<String>,
-    }
-
+    paged: bool,
+) -> Result<(model::Album, Vec<String>), ShareReadError> {
     let raw = get(upstream, c, &format!("/api/albums/{album_id}"), &[]).await?;
     let mut album: model::Album = model::decode(raw)?;
     if album.asset_count <= 0 || album.assets.as_ref().is_some_and(|a| !a.is_empty()) {
-        return Ok(album);
+        return Ok((album, Vec::new()));
     }
 
     let buckets: Option<Vec<Option<BucketRef>>> = get(
@@ -59,36 +84,67 @@ async fn fetch_album(
         &[("albumId", album_id)],
     )
     .await?;
+    let mut months: Vec<_> = buckets
+        .unwrap_or_default()
+        .into_iter()
+        .map(|bucket| {
+            bucket
+                .and_then(|bucket| bucket.time_bucket)
+                .unwrap_or_default()
+        })
+        .collect();
+    let remaining = if paged && !months.is_empty() && months.iter().all(|month| valid_month(month))
+    {
+        months.sort_unstable_by(|a, b| b.cmp(a));
+        months.dedup();
+        months.split_off(1)
+    } else {
+        Vec::new()
+    };
     let mut assets = Vec::new();
-    for bucket in buckets.unwrap_or_default() {
-        let month = bucket
-            .and_then(|bucket| bucket.time_bucket)
-            .unwrap_or_default();
-        let columns: Bucket = get(
-            upstream,
-            c,
-            "/api/timeline/bucket",
-            &[("albumId", album_id), ("timeBucket", &month)],
-        )
-        .await?;
-        columns.append(&mut assets)?;
+    for month in months {
+        read_month(upstream, c, album_id, &month, &mut assets).await?;
     }
     album.assets = Some(assets);
-    Ok(album)
+    Ok((album, remaining))
 }
 
 impl Upstream {
     pub(crate) async fn album(
         &self,
-        c: &Credentials,
+        c: &UpstreamAccess,
         album_id: &str,
     ) -> Result<model::Album, ApiError> {
-        let result = match fetch_album(self, c, album_id).await {
+        self.gallery_album(c, album_id, false)
+            .await
+            .map(|(album, _)| album)
+    }
+
+    pub(crate) async fn gallery_album(
+        &self,
+        c: &UpstreamAccess,
+        album_id: &str,
+        paged: bool,
+    ) -> Result<(model::Album, Vec<String>), ApiError> {
+        let result = match fetch_album(self, c, album_id, paged).await {
             Err(ShareReadError::StalePassword) => {
-                fetch_album(self, &c.without_password(), album_id).await
+                fetch_album(self, &c.without_password(), album_id, paged).await
             }
             result => result,
         };
         result.map_err(ShareReadError::into_api_error)
+    }
+
+    pub(crate) async fn gallery_month(
+        &self,
+        c: &UpstreamAccess,
+        album_id: &str,
+        month: &str,
+    ) -> Result<Vec<model::Asset>, ApiError> {
+        let mut assets = Vec::new();
+        read_month(self, c, album_id, month, &mut assets)
+            .await
+            .map_err(ShareReadError::into_api_error)?;
+        Ok(assets)
     }
 }

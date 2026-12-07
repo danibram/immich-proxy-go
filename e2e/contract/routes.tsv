@@ -17,11 +17,9 @@ POST	{share}/api/assets/download	400	download::create
 GET	{share}/api/download/jobs/{jobID}	404	download::status
 GET	{share}/api/download/jobs/{jobID}/file	404	download::file
 POST	{share}/api/assets	201	upload::direct
-POST	{share}/api/upload-check	200	upload::check
 POST	{share}/api/upload	400	upload::chunk
 DELETE	{share}/api/upload/{uploadID}	204	upload::abort
 POST	{share}/api/shared-links/me/password	200	share::read::password
 GET	{share}/api/assets/{assetID}/thumbnail.{ext}	200	share::media::thumbnail
 GET	{share}/raw	200	share::media::raw
-GET	{share}/*	200	og::head
 GET	{share}/	200	og::head

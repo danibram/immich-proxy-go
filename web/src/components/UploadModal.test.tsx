@@ -11,7 +11,6 @@ vi.mock('~/api/client', async (importOriginal) => {
     ...actual,
     api: {
       uploadAsset: vi.fn(),
-      checkUploads: vi.fn(async () => []),
       getSharedLink: vi.fn(),
     },
   };
@@ -32,7 +31,6 @@ function mockLink() {
 describe('UploadModal Component', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.checkUploads).mockImplementation(async () => []);
     setIsUploading(false);
     localStorage.removeItem('ipp:upload-retry-delays-ms');
   });
@@ -247,13 +245,9 @@ describe('UploadModal Component', () => {
     });
   });
 
-  it('marks files the server already has as duplicates without uploading them', async () => {
+  it('shows a duplicate returned by the upload', async () => {
     const mockUpload = vi.mocked(api.uploadAsset);
-    const mockCheck = vi.mocked(api.checkUploads);
-
-    mockCheck.mockImplementation(async (files) =>
-      files.map((f) => ({ ...f, exists: true, assetId: 'asset-existing' }))
-    );
+    mockUpload.mockResolvedValue({ status: 'duplicate' });
     mockLink();
 
     await createRoot(async (dispose) => {
@@ -267,11 +261,10 @@ describe('UploadModal Component', () => {
       fireEvent.change(fileInput);
 
       await waitFor(() => {
-        expect(screen.getByText('Already in album')).toBeInTheDocument();
+        expect(screen.getByText('Duplicate file')).toBeInTheDocument();
         expect(screen.getByText('Clear completed (1)')).toBeInTheDocument();
       });
-      expect(mockCheck).toHaveBeenCalledTimes(1);
-      expect(mockUpload).not.toHaveBeenCalled();
+      expect(mockUpload).toHaveBeenCalledOnce();
       const tile = container.querySelector('[data-testid="upload-tile"]');
       expect(tile?.getAttribute('data-status')).toBe('duplicate');
 
@@ -281,7 +274,6 @@ describe('UploadModal Component', () => {
 
   it('sends the computed checksum with the upload', async () => {
     const mockUpload = vi.mocked(api.uploadAsset);
-    const mockCheck = vi.mocked(api.checkUploads);
 
     mockUpload.mockResolvedValue({ id: 'asset-1' });
     mockLink();
@@ -298,7 +290,6 @@ describe('UploadModal Component', () => {
 
       await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
       const expected = 'a9993e364706816aba3e25717850c26c9cd0d89d';
-      expect(mockCheck).toHaveBeenCalledWith([{ name: 'photo.jpg', checksum: expected }]);
       expect(mockUpload.mock.calls[0][1]?.checksum).toBe(expected);
 
       dispose();

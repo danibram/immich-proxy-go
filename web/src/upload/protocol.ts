@@ -28,7 +28,6 @@ export function completesUpload(request: ChunkUploadRequest): boolean {
   return chunkEndExclusive(request) === request.total;
 }
 
-export interface UploadResult {
-  id: string;
-  status?: string;
-}
+export type UploadResult =
+  | { id: string; status?: string }
+  | { status: 'duplicate' };

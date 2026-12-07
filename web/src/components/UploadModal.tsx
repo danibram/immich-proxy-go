@@ -44,6 +44,7 @@ interface Props {
   onOpen?: () => void;
   onClose: () => void;
   ref?: (actions: UploadModalActions | undefined) => void;
+  onRefresh?: () => Promise<void>;
 }
 
 function classifyFailure(error: unknown): UploadFailure {
@@ -89,10 +90,6 @@ export default function UploadModal(props: Props) {
 
   const queue = new UploadQueue({
     hashFile: (file) => hasher.hash(file),
-    checkExisting: async (files) => {
-      const results = await (demo ?? client).checkUploads(files);
-      return new Map(results.map((r) => [r.checksum, { exists: r.exists, assetId: r.assetId }]));
-    },
     uploadFile,
     classifyFailure,
     isRetryable: isRetryableUploadError,
@@ -123,6 +120,10 @@ export default function UploadModal(props: Props) {
 
   async function refreshSharedLink() {
     try {
+      if (props.onRefresh) {
+        await props.onRefresh();
+        return;
+      }
       const updatedLink = await (demo ?? api).getSharedLink();
       if (!disposed) setSharedLink(updatedLink);
     } catch {
@@ -142,7 +143,6 @@ export default function UploadModal(props: Props) {
       } else if (
         item.status === 'pending' ||
         item.status === 'hashing' ||
-        item.status === 'checking' ||
         item.status === 'queued'
       ) {
         remaining += item.file.size;
@@ -171,7 +171,7 @@ export default function UploadModal(props: Props) {
   const failedCount = () => items.filter((item) => isFailed(item.status)).length;
   const isPreparing = () =>
     items.some(
-      (item) => item.status === 'pending' || item.status === 'hashing' || item.status === 'checking'
+      (item) => item.status === 'pending' || item.status === 'hashing'
     );
 
   const etaText = () => {
@@ -356,7 +356,7 @@ export default function UploadModal(props: Props) {
             </span>
           </Show>
 
-          <Show when={item.status === 'hashing' || item.status === 'checking'}>
+          <Show when={item.status === 'hashing'}>
             <span class="up-tile-badge is-busy">
               <Loader2 size={13} class="up-spin" />
             </span>
@@ -399,9 +399,6 @@ export default function UploadModal(props: Props) {
             {formatFileSize(item.file.size)}
             <Show when={item.status === 'pending' || item.status === 'hashing'}>
               <span class="up-status">{t().upload.preparing}</span>
-            </Show>
-            <Show when={item.status === 'checking'}>
-              <span class="up-status">{t().upload.checking}</span>
             </Show>
             <Show when={item.status === 'queued'}>
               <span class="up-status">{t().upload.waiting}</span>

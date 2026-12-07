@@ -22,8 +22,8 @@ flowchart TD
 
 | Cuando cambia… | El código que decide está en… |
 | --- | --- |
-| Qué puede ver, subir o descargar el visitante | [share](../proxy-rs/src/share.rs). El original y el ZIP consultan la misma regla de descarga. La subida comprueba su propio permiso. La calidad del zoom se decide por separado. |
-| Cómo interpretar una respuesta de Immich | [immich](../proxy-rs/src/immich/mod.rs). El cliente entrega un álbum tanto si Immich incluye los archivos en la respuesta como si hay que reconstruirlos a partir de la cronología. [Lectura de álbumes](../proxy-rs/src/immich/timeline.rs) |
+| Qué puede ver, subir o descargar el visitante | [Política del enlace](../proxy-rs/src/share/policy.rs). El original y el ZIP consultan la misma regla de descarga. La subida comprueba su propio permiso. La calidad del zoom se decide por separado. |
+| Cómo enviar una operación e interpretar su respuesta | [immich](../proxy-rs/src/immich/mod.rs). El adaptador construye las peticiones de [medios y transferencias](../proxy-rs/src/immich/transfers.rs). Entrega un álbum tanto si Immich incluye los archivos en la respuesta como si hay que reconstruirlos a partir de la cronología. [Lectura de álbumes](../proxy-rs/src/immich/timeline.rs) |
 | Si un ZIP se puede entregar | [download](../proxy-rs/src/download.rs). Comprueba el enlace y la pertenencia de toda la selección. Los [trabajos](../proxy-rs/src/download/jobs.rs) conservan el estado y la referencia al archivo temporal. |
 | Cómo envía la galería un archivo | [limits](../web/src/upload/limits.ts) elige una ruta que admita el tamaño. La [cola](../web/src/upload/queue.ts) decide cuándo iniciar otro intento. El [transporte](../web/src/upload/transport.ts) envía la petición y avisa cuando termina de transmitir el cuerpo. |
 | Qué fragmentos pertenecen a una subida | [upload](../proxy-rs/src/upload.rs). La [gestión de sesiones](../proxy-rs/src/upload/spool.rs) controla el espacio temporal, las escrituras simultáneas y la limpieza. La subida directa envía el archivo en la misma petición. |
@@ -60,7 +60,7 @@ sequenceDiagram
     end
 ```
 
-El permiso en memoria para medios ordinarios dura como máximo cinco minutos y se acorta si el enlace caduca antes. Se asocia al tipo de ruta, su valor y la contraseña. La galería visible vuelve a consultar a Immich a través del proxy cada cinco minutos o al vencer el enlace. Si la comprobación sufre un fallo transitorio, la galería sigue abierta y reintenta a los quince segundos. Una descarga de original, una operación de ZIP o una subida consulta el permiso actual. [Cliente y caché](../proxy-rs/src/immich/mod.rs) · [Revalidación de la galería](../web/src/api/watchShareAccess.ts)
+El permiso en memoria para medios ordinarios dura como máximo cinco minutos y se acorta si el enlace caduca antes. Se asocia al tipo de ruta, su valor y la contraseña. La galería visible vuelve a consultar a Immich a través del proxy cada cinco minutos o al vencer el enlace. Si la comprobación sufre un fallo transitorio, la galería sigue abierta y reintenta a los quince segundos. Una descarga de original, una operación de ZIP o una subida consulta el permiso actual. [Caché de permisos](../proxy-rs/src/share/grants.rs) · [Revalidación de la galería](../web/src/api/watchShareAccess.ts)
 
 ## Cuándo se puede recoger un ZIP
 
@@ -73,4 +73,4 @@ stateDiagram-v2
     Failed --> [*]: Tras diez minutos
 ```
 
-El estado `Ready` describe el archivo en disco. Para consultar el progreso o servir el ZIP, el proxy comprueba quién creó el trabajo, vuelve a resolver el enlace y verifica que todos los archivos siguen visibles. Si el propietario retira una foto después de preparar el ZIP, el visitante pierde acceso al archivo completo. [Selección y entrega](../proxy-rs/src/download.rs)
+El estado `Ready` describe el archivo en disco. El proxy comprueba quién creó el trabajo al consultar el progreso o pedir el archivo. Antes de servir el ZIP, vuelve a resolver el enlace y comprueba que todos los archivos siguen visibles. Si el propietario retira una foto después de preparar el ZIP, el visitante pierde acceso al archivo completo. [Selección y entrega](../proxy-rs/src/download.rs)

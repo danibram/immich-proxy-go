@@ -14,6 +14,7 @@ import {
   mergeAssetDetails,
   selectAsset,
   selectedAsset,
+  shareCapabilities,
   selectedAssetIndex,
   showMetadata,
   zoomQuality,
@@ -361,7 +362,7 @@ export default function AssetViewer() {
           <X size={22} />
         </button>
         <div class="vw-count" data-testid="viewer-count">
-          {index() + 1} / {list().length}
+          {index() + 1} / {shareCapabilities().assetCount}
         </div>
         <div class="vw-top-actions">
           <Show when={current().type === 'IMAGE'}>

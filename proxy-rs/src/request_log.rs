@@ -13,10 +13,8 @@ use std::{
 pub struct RequestLog {
     pub started: Instant,
     pub method: Method,
-    pub path: String,
-    pub query: String,
+    pub route: &'static str,
     pub remote: String,
-    pub user_agent: String,
 }
 
 pub struct LoggedBody {
@@ -68,12 +66,10 @@ struct AccessEntry<'a> {
     level: &'static str,
     method: &'a str,
     msg: &'static str,
-    path: &'a str,
-    query: &'a str,
+    route: &'static str,
     remote_addr: &'a str,
     status: u16,
     timestamp: String,
-    user_agent: &'a str,
 }
 
 impl Drop for LoggedBody {
@@ -82,17 +78,30 @@ impl Drop for LoggedBody {
         let entry = AccessEntry {
             bytes: self.bytes,
             duration: r.started.elapsed().as_secs_f64(),
-            level: "info",
-            method: r.method.as_str(),
+            level: if self.status.is_server_error() {
+                "error"
+            } else {
+                "info"
+            },
+            method: match r.method {
+                Method::GET
+                | Method::HEAD
+                | Method::POST
+                | Method::DELETE
+                | Method::OPTIONS
+                | Method::PUT
+                | Method::PATCH
+                | Method::CONNECT
+                | Method::TRACE => r.method.as_str(),
+                _ => "OTHER",
+            },
             msg: "request",
-            path: &r.path,
-            query: &r.query,
+            route: r.route,
             remote_addr: &r.remote,
             status: self.status.as_u16(),
             timestamp: chrono::Utc::now().to_rfc3339(),
-            user_agent: &r.user_agent,
         };
-        let mut line = Vec::with_capacity(256 + r.path.len() + r.query.len() + r.user_agent.len());
+        let mut line = Vec::with_capacity(256);
         serde_json::to_writer(&mut line, &entry).expect("request log contains valid JSON");
         line.push(b'\n');
         let _ = std::io::stderr().lock().write_all(&line);

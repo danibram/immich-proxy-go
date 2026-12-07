@@ -50,6 +50,52 @@ async function mockAlbum(page: Page, { allowUpload = true } = {}) {
   });
 }
 
+test('loads older months near the end and includes them when selecting the whole album', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 680 });
+  const monthAssets = (count: number, month: number) => Array.from({ length: count }, (_, index) => ({
+    ...assets[index % assets.length],
+    id: `${month}${String(index).padStart(6, '0')}-1111-4111-8111-111111111111`,
+    fileCreatedAt: `2026-0${month}-01T10:00:00Z`,
+    localDateTime: `2026-0${month}-01T10:00:00Z`,
+  }));
+  const july = monthAssets(48, 7);
+  const pages = new Map([
+    ['2026-06-01', monthAssets(30, 6)],
+    ['2026-05-01', monthAssets(2, 5)],
+  ]);
+  const requested: string[] = [];
+  await page.route('**/share/demo/api/**', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/shared-links/me')) {
+      const month = url.searchParams.get('month');
+      if (month) {
+        requested.push(month);
+        await route.fulfill({ json: { linkId: 'share-id', albumId: 'album-id', assets: pages.get(month) } });
+      } else {
+        expect(route.request().headers()['x-ipp-timeline']).toBe('monthly');
+        await route.fulfill({ json: {
+          id: 'share-id', type: 'ALBUM', allowDownload: true, expiresAt: null,
+          remainingMonths: [...pages.keys()],
+          album: { id: 'album-id', albumName: 'Paged album', assetCount: 80, assets: july },
+        } });
+      }
+      return;
+    }
+    await route.fulfill({ contentType: 'image/png', body: png });
+  });
+
+  await page.goto('/share/demo');
+  await expect(page.getByTestId('album-meta')).toContainText('80 items');
+  expect(requested).toEqual([]);
+
+  await page.locator('.album-scroll').evaluate(element => element.scrollTo({ top: element.scrollHeight }));
+  await expect.poll(() => requested).toEqual(['2026-06-01']);
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.getByRole('button', { name: 'Select all', exact: true }).click();
+  await expect(page.getByText('80 selected', { exact: true })).toBeVisible();
+  expect(requested).toEqual(['2026-06-01', '2026-05-01']);
+});
+
 test('mobile header keeps album context and exposes photo-first actions', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockAlbum(page);
@@ -266,9 +312,6 @@ test('dropping on the album starts uploading and accepts more files in the same 
   page,
 }) => {
   await mockAlbum(page);
-  await page.route('**/share/demo/api/upload-check', (route) =>
-    route.fulfill({ json: { results: [] } })
-  );
   const uploadRequests: Array<() => void> = [];
   await page.route('**/share/demo/api/assets', async (route) => {
     await new Promise<void>((resolve) => uploadRequests.push(resolve));

@@ -82,15 +82,18 @@ pub async fn head(
     uri: &axum::http::Uri,
     headers: &HeaderMap,
 ) -> String {
-    let Ok(access) = app.load_share(c).await else {
+    let Ok(access) = app
+        .authorize_link(c, crate::share::LinkOperation::View)
+        .await
+    else {
         return String::new();
     };
-    let link = access.resource;
-    if link.expired() {
-        return String::new();
-    }
+    let link = access.link;
     let base = base_url(&app.config.proxy.public_url, uri, headers);
-    render(link.album.as_ref(), &format!("{base}{}", c.cookie_path()))
+    render(
+        link.album.as_ref(),
+        &format!("{base}{}", c.share().cookie_path()),
+    )
 }
 
 #[cfg(test)]

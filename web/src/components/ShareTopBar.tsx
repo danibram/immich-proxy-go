@@ -11,6 +11,7 @@ import {
   selectedCount,
   setIsSelectionMode,
   shareCapabilities,
+  sharedLink,
 } from '~/store/share';
 import { canAddPhotos } from '~/upload/intake';
 
@@ -20,10 +21,12 @@ interface Props {
   collapsed: boolean;
   onUploadClick?: () => void;
   onDownloadSelected: () => void;
+  onSelectAll?: () => void;
+  selectingAll?: boolean;
 }
 
 function itemCountLabel() {
-  return t().topbar.itemCount(assets().length);
+  return t().topbar.itemCount(shareCapabilities().assetCount);
 }
 
 function AlbumIdentity(props: Pick<Props, 'dateRange'>) {
@@ -77,9 +80,9 @@ function AddPhotosButton(props: { compact: boolean; onClick?: () => void }) {
   );
 }
 
-function IconBtn(props: { label: string; onClick: () => void; children: JSX.Element }) {
+function IconBtn(props: { label: string; onClick: () => void; disabled?: boolean; children: JSX.Element }) {
   return (
-    <button type="button" class="icon-btn" aria-label={props.label} title={props.label} onClick={props.onClick}>
+    <button type="button" class="icon-btn" aria-label={props.label} title={props.label} disabled={props.disabled} onClick={props.onClick}>
       {props.children}
     </button>
   );
@@ -96,10 +99,14 @@ function BrowseActions(props: Pick<Props, 'wide' | 'onUploadClick'>) {
   );
 }
 
-function SelectActions(props: Pick<Props, 'wide' | 'onDownloadSelected'>) {
-  const allSelected = () => selectedCount() === assets().length && assets().length > 0;
+function SelectActions(props: Pick<Props, 'wide' | 'onDownloadSelected' | 'onSelectAll' | 'selectingAll'>) {
+  const allSelected = () => !sharedLink()?.remainingMonths?.length && selectedCount() === assets().length && assets().length > 0;
   const selectAllLabel = () => (allSelected() ? t().topbar.deselectAll : t().topbar.selectAll);
-  const toggleAll = () => (allSelected() ? clearSelection() : selectAll());
+  function toggleAll() {
+    if (allSelected()) clearSelection();
+    else if (props.onSelectAll) props.onSelectAll();
+    else selectAll();
+  }
 
   return (
     <Show
@@ -111,7 +118,7 @@ function SelectActions(props: Pick<Props, 'wide' | 'onDownloadSelected'>) {
               <Download size={22} stroke-width={2} />
             </IconBtn>
           </Show>
-          <IconBtn label={selectAllLabel()} onClick={toggleAll}>
+          <IconBtn label={selectAllLabel()} disabled={props.selectingAll} onClick={toggleAll}>
             <Check size={22} stroke-width={2} class={allSelected() ? 'is-on' : ''} />
           </IconBtn>
         </>
@@ -122,7 +129,7 @@ function SelectActions(props: Pick<Props, 'wide' | 'onDownloadSelected'>) {
           <Download size={18} stroke-width={2} /> {t().topbar.downloadSelected(selectedCount())}
         </button>
       </Show>
-      <button type="button" class="tb-tbtn" onClick={toggleAll}>
+      <button type="button" class="tb-tbtn" disabled={props.selectingAll} onClick={toggleAll}>
         <Check size={18} stroke-width={2} /> {selectAllLabel()}
       </button>
     </Show>
@@ -171,7 +178,7 @@ export default function ShareTopBar(props: Props) {
               <span class="tb-count">{t().topbar.selected(selectedCount())}</span>
             </div>
             <div class="tb-actions">
-              <SelectActions wide={props.wide} onDownloadSelected={props.onDownloadSelected} />
+              <SelectActions wide={props.wide} onDownloadSelected={props.onDownloadSelected} onSelectAll={props.onSelectAll} selectingAll={props.selectingAll} />
             </div>
           </div>
         </div>

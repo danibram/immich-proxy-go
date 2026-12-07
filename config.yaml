@@ -1,5 +1,6 @@
 immich:
   url: "https://photos.example.com"
+  media_redirect_origins: []
 
 proxy:
   port: 3000

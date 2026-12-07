@@ -4,7 +4,6 @@ import { AdaptiveConcurrencyPolicy } from './pool';
 export type UploadItemStatus =
   | 'pending'
   | 'hashing'
-  | 'checking'
   | 'queued'
   | 'uploading'
   | 'done'
@@ -34,7 +33,6 @@ export interface UploadQueueItem {
   forwarding?: boolean;
   attempt?: number;
   maxAttempts?: number;
-  assetId?: string;
 }
 
 export interface UploadQueueSummary {
@@ -45,9 +43,6 @@ export interface UploadQueueSummary {
 
 export interface UploadQueueDeps {
   hashFile(file: File): Promise<string>;
-  checkExisting(
-    files: Array<{ name: string; checksum: string }>
-  ): Promise<Map<string, { exists: boolean; assetId?: string }>>;
   uploadFile(file: File, options: UploadOptions): Promise<UploadResult>;
   classifyFailure(error: unknown): UploadFailure;
   isRetryable(error: unknown): boolean;
@@ -62,7 +57,6 @@ export interface UploadQueueDeps {
 const ACTIVE_STATUSES: ReadonlySet<UploadItemStatus> = new Set([
   'pending',
   'hashing',
-  'checking',
   'queued',
   'uploading',
 ]);
@@ -109,7 +103,7 @@ export class UploadQueue {
     });
     this.hadActivity = true;
     this.emit();
-    void this.processBatch(batch.map((item) => item.id));
+    void this.prepareUploads(batch.map((item) => item.id));
     return batch.map((item) => ({ ...item }));
   }
 
@@ -181,13 +175,6 @@ export class UploadQueue {
     };
   }
 
-  private async processBatch(ids: number[]): Promise<void> {
-    const batchSize = 8;
-    for (let offset = 0; offset < ids.length && !this.disposed; offset += batchSize) {
-      await this.prepareUploads(ids.slice(offset, offset + batchSize));
-    }
-  }
-
   private async prepareUploads(ids: number[]): Promise<void> {
     for (const id of ids) {
       const item = this.find(id);
@@ -200,43 +187,10 @@ export class UploadQueue {
         item.checksum = undefined;
       }
       if (this.disposed) return;
-    }
-
-    const batch = ids
-      .map((id) => this.find(id))
-      .filter((item): item is UploadQueueItem => item !== undefined && item.status === 'hashing');
-    const withChecksum = batch.filter((item) => item.checksum);
-
-    if (withChecksum.length > 0) {
-      for (const item of withChecksum) {
-        item.status = 'checking';
-      }
+      item.status = 'queued';
       this.emit();
-      try {
-        const existing = await this.deps.checkExisting(
-          withChecksum.map((item) => ({ name: item.file.name, checksum: item.checksum! }))
-        );
-        for (const item of withChecksum) {
-          const verdict = existing.get(item.checksum!);
-          if (verdict?.exists) {
-            item.status = 'duplicate';
-            item.progress = 100;
-            item.assetId = verdict.assetId;
-          }
-        }
-      } catch {
-      }
+      this.pump();
     }
-
-    if (this.disposed) return;
-    for (const item of batch) {
-      if (item.status === 'hashing' || item.status === 'checking') {
-        item.status = 'queued';
-      }
-    }
-    this.emit();
-    this.pump();
-    this.maybeSettle();
   }
 
   private pump(): void {
@@ -292,7 +246,6 @@ export class UploadQueue {
           },
         });
         this.policy.noteSuccess();
-        item.assetId = outcome.id;
         item.progress = 100;
         item.status = outcome.status === 'duplicate' ? 'duplicate' : 'done';
         break;

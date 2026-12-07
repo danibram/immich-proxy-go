@@ -36,7 +36,6 @@ Password-protected shares require authentication via:
 | GET | `/download/jobs/{jobId}` | Get download job status |
 | GET | `/download/jobs/{jobId}/file` | Download completed ZIP |
 | POST | `/assets` | Upload file |
-| POST | `/upload-check` | Pre-upload checksum dedupe check |
 | POST | `/upload` | Send one chunk of a chunked upload (Content-Range) |
 | DELETE | `/upload/{uploadId}` | Abort a chunked upload, drop its chunks |
 | GET | `{share}/raw` | Single image / album cover as raw bytes (embeddable, used as OG unfurl image) |
@@ -49,6 +48,9 @@ Removed in this version:
 - `GET /assets/{assetId}/thumbnail` (extensionless) — sunset; only the
   extensioned form remains.
 - `GET {share}/og-cover` — merged into `{share}/raw`.
+- `POST /upload-check` — use the duplicate result from the actual upload.
+- Unknown paths below a share return `404`. The gallery opens at `{share}` or
+  `{share}/`, and links to individual assets use a URL fragment.
 
 ## Endpoints
 
@@ -112,6 +114,18 @@ validates the current credentials with Immich and returns only `id` and
 - `410 Gone`: Share expired
 
 ---
+
+#### Load a large album by month
+
+Send `X-IPP-Timeline: monthly` with the shared-link request. When Immich uses a
+monthly timeline, the proxy returns the newest month in `album.assets` and
+lists the other months in `remainingMonths`, newest first. V2 and individual
+shares return their usual asset list.
+
+Request a listed month with `GET /share/{key}/api/shared-links/me?month=YYYY-MM-01`.
+The response contains `linkId`, `albumId` and `assets`. The proxy verifies the
+current share and uses its album ID for the Immich request. Requests without
+pagination parameters keep the full-list response.
 
 ### Validate Password
 
@@ -261,7 +275,8 @@ streaming the ZIP) is deliberate: every asset is staged before the archive is
 assembled, so a ready ZIP always contains every requested file — a mid-way
 upstream failure fails the job instead of producing a silently incomplete
 archive. Jobs are cleaned up 10 minutes after completion;
-`security.max_concurrent_download_jobs` caps concurrent jobs.
+`security.max_concurrent_download_jobs` caps ZIP preparation and reserves a
+slot before reading the album from Immich.
 
 #### Start Download Job
 
@@ -285,11 +300,14 @@ Content-Type: application/json
 ```
 
 **Constraints**:
-- Minimum 2 assets (for single file use `/original`)
+- Between 2 and 10,000 assets. Use `/original` for one asset.
+- JSON request body up to 512 KiB.
 
 **Errors**:
-- `400 Bad Request`: Invalid input
+- `400 Bad Request`: Invalid input or too many assets
 - `403 Forbidden`: Downloads disabled (proxy or shared link level)
+- `413 Content Too Large`: Request body exceeds 512 KiB
+- `429 Too Many Requests`: All ZIP slots are in use
 
 ---
 
@@ -299,9 +317,10 @@ Content-Type: application/json
 GET /share/{key}/api/download/jobs/{jobId}
 ```
 
-In Rust, both job endpoints check the current link, permission to download
-and membership of every selected asset. Removing a photo from the album
-prevents retrieval of a ZIP that already contains it.
+The proxy reads progress from its job store without calling Immich. A protected
+job requires the same active proxy session or the same explicit password used
+to create it. The download endpoint checks the current link, download permission
+and membership of every selected asset before serving the ZIP.
 
 **Response**: `200 OK`
 ```json
@@ -320,7 +339,8 @@ prevents retrieval of a ZIP that already contains it.
 - `failed`: Generation failed (see `error` field)
 
 **Errors**:
-- `404 Not Found`: Job not found or expired
+- `404 Not Found`: Job missing, evicted or owned by another session
+- `410 Gone`: The share expiry recorded when the job started has passed
 
 ---
 
@@ -343,7 +363,6 @@ GET /share/{key}/api/download/jobs/{jobId}/file
 ```
 POST /share/{key}/api/assets
 Content-Type: multipart/form-data | image/* | video/*
-x-immich-checksum: <sha1 hex|base64>   (optional)
 ```
 
 Guest upload: streams one file through the proxy into the link owner's
@@ -351,9 +370,8 @@ library (Immich v3 auto-associates it with the shared album). Only available
 when the Immich link has `allowUpload`; size capped by
 `security.max_upload_size`; content-type restricted to images/videos.
 
-When `x-immich-checksum` is sent and the asset already exists in the link
-owner's library, Immich short-circuits with `200 {"id": "...", "status":
-"duplicate"}` before the body is consumed.
+Immich checks for duplicates after receiving the file. The proxy responds with
+`200 {"status":"duplicate"}` for a duplicate and omits the existing asset ID.
 
 **Response**: `201 Created`
 ```json
@@ -367,30 +385,6 @@ owner's library, Immich short-circuits with `200 {"id": "...", "status":
 - `403 Forbidden`: Upload not allowed for this share
 - `413 Request Entity Too Large`: File too large
 - `415 Unsupported Media Type`: Invalid file type
-
-### Pre-upload Check
-
-Batch dedupe before any bytes are sent: the web client SHA-1-hashes selected
-files in a Web Worker and asks which already exist in the owner's library, so
-re-uploading an existing batch costs one JSON round trip instead of the full
-transfer. Those tiles show "already in album".
-
-```
-POST /share/{key}/api/upload-check
-Content-Type: application/json
-
-{"files": [{"name": "IMG_0001.jpg", "checksum": "<sha1 hex|base64>"}]}
-```
-
-**Response**: `200 OK`
-```json
-{"results": [{"name": "IMG_0001.jpg", "checksum": "...", "exists": true, "assetId": "uuid"}]}
-```
-
-Lets the client skip sending bytes for files already in the album (the web
-client hashes in a Web Worker and calls this once per batch; up to 500 items).
-Fails open: on upstream trouble every file reports `exists: false`.
-Implementation notes: `docs/specs/immich-api.md`.
 
 ### Chunked Upload
 
@@ -427,9 +421,11 @@ X-Upload-Modified-At: 2026-08-22T10:00:00Z
 X-Upload-Checksum: <sha1 hex|base64> (optional; SHA-1 of the whole file)
 ```
 
-The session is keyed by `{shareKey, uploadId}`: a request for the same
-`uploadId` under a different share key gets a fresh/foreign `404`, never
-cross-share access. `start` must align to `ipp-upload-chunk-size`, `end - start
+The proxy binds the upload ID to the share and the session or password that
+started it. Intermediate chunks use this local session until it expires. The
+proxy checks Immich when it accepts the first chunk and again after assembling
+and verifying the upload, before sending any bytes to Immich. `start` must align
+to `ipp-upload-chunk-size`, `end - start
 + 1` must equal the chunk's expected length (`chunkSize`, or the remainder for
 the last chunk) and the request body length, and `total` must not exceed
 `max_chunked_upload_size`. Re-sending a chunk overwrites it, so resending after
@@ -439,8 +435,8 @@ an ambiguous failure is safe.
 - `204 No Content` for a chunk that does not yet complete the file.
 - Immich's upload response for the chunk that completes it: the proxy verifies
   every chunk is present at its declared size, re-checks the SHA-1 when one was
-  declared, forwards the file to Immich and relays its status and body verbatim
-  (`201 created`, or `200 {"status": "duplicate"}`). The spool is dropped on
+  declared, checks current permissions and forwards the file to Immich.
+  The response is `201 created` or `200 {"status": "duplicate"}`. The spool is dropped on
   every terminal outcome, success or failure.
 
 ```

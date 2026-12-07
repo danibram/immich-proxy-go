@@ -1,6 +1,6 @@
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    collections::HashSet,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -10,14 +10,16 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use http_body_util::BodyExt;
 use reqwest::{Body, Client, RequestBuilder};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 mod authorization;
 pub(crate) mod model;
 mod timeline;
-use crate::{error, share::Credentials};
-use authorization::{AccessChange, GrantCheck};
-pub(crate) use authorization::{CheckedShare, RejectedShare, Revocation};
+mod transfers;
+use crate::{error, share::ShareRef};
+use authorization::AccessChange;
+pub(crate) use authorization::{CheckedShare, RejectedShare, Revocation, UpstreamAccess};
+pub(crate) use timeline::valid_month;
+pub(crate) use transfers::{Media, ThumbnailSize, UploadMode};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApiError {
@@ -68,7 +70,7 @@ impl ShareReadError {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Operation {
+enum Operation {
     GetApi,
     GetMedia,
     PostApi,
@@ -82,192 +84,6 @@ pub(crate) struct Login {
     public: bool,
 }
 
-const MEDIA_GRANT_TTL: Duration = Duration::from_secs(300);
-const MAX_MEDIA_GRANTS: usize = 1024;
-
-struct MediaGrant {
-    checked_at: Instant,
-    until: Instant,
-    login: Option<Login>,
-}
-
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-struct GrantKey {
-    link: [u8; 32],
-    password: Option<[u8; 32]>,
-}
-
-#[derive(Default)]
-struct GrantState {
-    revisions: HashMap<GrantKey, PendingCheck>,
-    entries: HashMap<GrantKey, MediaGrant>,
-}
-
-struct PendingCheck {
-    revision: Weak<()>,
-    invalidated_at: Option<Instant>,
-}
-
-impl PendingCheck {
-    fn invalidate(&mut self, checked_at: Instant) {
-        self.invalidated_at = Some(
-            self.invalidated_at
-                .map_or(checked_at, |at| at.max(checked_at)),
-        );
-    }
-}
-
-impl GrantState {
-    fn current(&self, check: &GrantCheck) -> bool {
-        check.revision.as_ref().is_some_and(|revision| {
-            self.revisions.get(&check.key).is_some_and(|current| {
-                current.revision.ptr_eq(&Arc::downgrade(revision))
-                    && current.invalidated_at.is_none_or(|at| check.started > at)
-            })
-        })
-    }
-}
-
-#[derive(Default)]
-struct MediaGrants(Mutex<GrantState>);
-
-impl MediaGrants {
-    fn link_hasher(c: &Credentials) -> Sha256 {
-        let mut hash = Sha256::new();
-        hash.update([u8::from(c.slug)]);
-        hash.update(c.key.len().to_be_bytes());
-        hash.update(c.key.as_bytes());
-        hash
-    }
-
-    fn key(c: &Credentials) -> GrantKey {
-        let hash = Self::link_hasher(c);
-        GrantKey {
-            link: hash.clone().finalize().into(),
-            password: (!c.password.is_empty())
-                .then(|| hash.chain_update(c.password.as_bytes()).finalize().into()),
-        }
-    }
-
-    fn checkpoint(&self, c: &Credentials, started: Instant) -> GrantCheck {
-        let key = Self::key(c);
-        let mut state = self.0.lock().unwrap();
-        let revisions = &mut state.revisions;
-        if let Some(revision) = revisions
-            .get(&key)
-            .and_then(|pending| pending.revision.upgrade())
-        {
-            return GrantCheck {
-                started,
-                key,
-                revision: Some(revision),
-            };
-        }
-        if revisions.len() >= MAX_MEDIA_GRANTS {
-            revisions.retain(|_, pending| pending.revision.strong_count() > 0);
-        }
-        let revision = (revisions.len() < MAX_MEDIA_GRANTS).then(|| {
-            let revision = Arc::new(());
-            revisions.insert(
-                key,
-                PendingCheck {
-                    revision: Arc::downgrade(&revision),
-                    invalidated_at: None,
-                },
-            );
-            revision
-        });
-        GrantCheck {
-            started,
-            key,
-            revision,
-        }
-    }
-
-    fn lookup(&self, c: &Credentials, now: Instant) -> bool {
-        let key = Self::key(c);
-        let state = self.0.lock().unwrap();
-        let Some(grant) = state.entries.get(&key) else {
-            return false;
-        };
-        if now >= grant.until {
-            return false;
-        }
-        if let Some(login) = &grant.login {
-            let _ = c.login.set(login.clone());
-        }
-        true
-    }
-
-    fn remember(&self, c: &Credentials, ttl: Duration, check: &GrantCheck, now: Instant) {
-        let until = check.started + ttl.min(MEDIA_GRANT_TTL);
-        let key = Self::key(c);
-        let mut state = self.0.lock().unwrap();
-        if !state.current(check)
-            || until <= now
-            || state
-                .entries
-                .get(&key)
-                .is_some_and(|grant| grant.checked_at > check.started)
-        {
-            return;
-        }
-        let map = &mut state.entries;
-        if map.len() >= MAX_MEDIA_GRANTS && !map.contains_key(&key) {
-            map.retain(|_, grant| grant.until > now);
-        }
-        if map.len() < MAX_MEDIA_GRANTS || map.contains_key(&key) {
-            map.insert(
-                key,
-                MediaGrant {
-                    checked_at: check.started,
-                    until,
-                    login: c.login.get().cloned(),
-                },
-            );
-        }
-    }
-
-    fn invalidate(
-        &self,
-        c: &Credentials,
-        revocation: Revocation,
-        checked_at: Instant,
-    ) -> MutexGuard<'_, GrantState> {
-        let key = Self::key(c);
-        let mut state = self.0.lock().unwrap();
-        match revocation {
-            Revocation::MediaGrant | Revocation::Credential => {
-                if let Some(pending) = state.revisions.get_mut(&key) {
-                    pending.invalidate(checked_at);
-                }
-                if state
-                    .entries
-                    .get(&key)
-                    .is_some_and(|grant| grant.checked_at <= checked_at)
-                {
-                    state.entries.remove(&key);
-                }
-            }
-            Revocation::ProtectedLink | Revocation::Link => {
-                let affects = |candidate: &GrantKey| {
-                    candidate.link == key.link
-                        && (matches!(revocation, Revocation::Link) || candidate.password.is_some())
-                };
-                for (candidate, pending) in &mut state.revisions {
-                    if affects(candidate) {
-                        pending.invalidate(checked_at);
-                    }
-                }
-                state.entries.retain(|candidate, grant| {
-                    grant.checked_at > checked_at || !affects(candidate)
-                });
-            }
-        }
-        state
-    }
-}
-
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MediaAccess {
@@ -277,21 +93,21 @@ pub(crate) struct MediaAccess {
 }
 
 impl MediaAccess {
-    fn ttl(&self) -> Result<Duration, ApiError> {
+    pub(crate) fn remaining_access(&self, default: Duration) -> Result<Duration, ApiError> {
         match self.expires_at {
             Some(end) => (end - chrono::Utc::now().fixed_offset())
                 .to_std()
                 .map_err(|_| ApiError::Link),
-            None => Ok(MEDIA_GRANT_TTL),
+            None => Ok(default),
         }
     }
 }
 
 pub struct Upstream {
-    media_grants: MediaGrants,
     base: String,
     api_reads: Client,
     media_reads: Client,
+    media_redirect_origins: HashSet<url::Origin>,
     writes: Client,
     login_support: Mutex<Option<(Instant, bool)>>,
 }
@@ -304,7 +120,7 @@ const TEN_MINUTES: Duration = Duration::from_secs(600);
 impl Upstream {
     pub(crate) async fn asset_info(
         &self,
-        c: &Credentials,
+        c: &UpstreamAccess,
         id: &str,
     ) -> Result<model::Asset, ApiError> {
         let resp = self
@@ -327,7 +143,26 @@ impl Upstream {
         }
     }
 
-    pub fn new(base: &str) -> Result<Self, reqwest::Error> {
+    pub fn new(
+        base: &str,
+        media_redirect_origins: &[String],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let media_redirect_origins = media_redirect_origins
+            .iter()
+            .map(|value| {
+                let url = url::Url::parse(value)?;
+                if !matches!(url.scheme(), "http" | "https")
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.path() != "/"
+                    || url.query().is_some()
+                    || url.fragment().is_some()
+                {
+                    return Err("immich.media_redirect_origins requires HTTP(S) origins without credentials or paths".into());
+                }
+                Ok(url.origin())
+            })
+            .collect::<Result<_, Box<dyn std::error::Error>>>()?;
         let client = || {
             Client::builder()
                 .connect_timeout(Duration::from_secs(10))
@@ -348,11 +183,11 @@ impl Upstream {
             }
         }));
         Ok(Self {
-            media_grants: MediaGrants::default(),
             base: base.trim_end_matches('/').to_owned(),
             api_reads: reads().timeout(API_TIMEOUT).build()?,
             media_reads: reads().read_timeout(Duration::from_secs(60)).build()?,
             writes: writes.build()?,
+            media_redirect_origins,
             login_support: Mutex::new(None),
         })
     }
@@ -362,25 +197,29 @@ impl Upstream {
         client: &Client,
         method: Method,
         path: &str,
-        c: &Credentials,
+        c: &UpstreamAccess,
     ) -> RequestBuilder {
-        let param = if c.slug { "slug" } else { "key" };
+        let param = if matches!(c.share, ShareRef::Slug(_)) {
+            "slug"
+        } else {
+            "key"
+        };
         let mut builder = client
             .request(method, format!("{}{path}", self.base))
-            .query(&[(param, &c.key)]);
+            .query(&[(param, c.share.value())]);
         if !c.password.is_empty() {
             builder = builder.query(&[("password", &c.password)]);
         }
         Self::with_share_headers(builder, c)
     }
 
-    fn with_share_headers(builder: RequestBuilder, c: &Credentials) -> RequestBuilder {
-        let header = if c.slug {
+    fn with_share_headers(builder: RequestBuilder, c: &UpstreamAccess) -> RequestBuilder {
+        let header = if matches!(c.share, ShareRef::Slug(_)) {
             "x-immich-share-slug"
         } else {
             "x-immich-share-key"
         };
-        let builder = builder.header(header, &c.key);
+        let builder = builder.header(header, c.share.value());
         if c.password.is_empty() {
             builder
         } else {
@@ -390,7 +229,7 @@ impl Upstream {
 
     async fn login(
         &self,
-        c: &Credentials,
+        c: &UpstreamAccess,
         password: &str,
     ) -> Result<reqwest::Response, reqwest::Error> {
         self.builder(
@@ -405,14 +244,17 @@ impl Upstream {
         .await
     }
 
-    async fn login_state(&self, c: &Credentials) -> Result<Login, ApiError> {
+    async fn login_state(&self, c: &UpstreamAccess) -> Result<Login, ApiError> {
         c.login
-            .get_or_try_init(|| self.authenticate(c))
+            .get_or_try_init(|| async { self.authenticate(c).await.map(|(login, _)| login) })
             .await
             .cloned()
     }
 
-    async fn authenticate(&self, c: &Credentials) -> Result<Login, ApiError> {
+    async fn authenticate(
+        &self,
+        c: &UpstreamAccess,
+    ) -> Result<(Login, Option<reqwest::Response>), ApiError> {
         let response = self
             .login(c, &c.password)
             .await
@@ -438,6 +280,9 @@ impl Upstream {
                 state.token = token.and_then(|t| {
                     HeaderValue::from_str(&format!("immich_shared_link_token={t}")).ok()
                 });
+                if state.token.is_some() {
+                    return Ok((state, Some(response)));
+                }
             }
             400 => {
                 let message = response.text().await.map_err(|_| ApiError::Unavailable)?;
@@ -445,10 +290,10 @@ impl Upstream {
             }
             _ => (),
         }
-        Ok(state)
+        Ok((state, None))
     }
 
-    pub async fn supports_login(&self, c: &Credentials) -> bool {
+    async fn supports_login(&self, c: &UpstreamAccess) -> bool {
         if let Some((expires, value)) = *self.login_support.lock().unwrap()
             && Instant::now() < expires
         {
@@ -463,11 +308,11 @@ impl Upstream {
         supported
     }
 
-    pub async fn request(
+    async fn request(
         &self,
         operation: Operation,
         path: &str,
-        c: &Credentials,
+        c: &UpstreamAccess,
         query: &[(&str, &str)],
         mut headers: HeaderMap,
         body: Option<Body>,
@@ -480,11 +325,16 @@ impl Upstream {
         ] {
             headers.remove(name);
         }
-        if !c.password.is_empty()
+        let without_password;
+        let c = if !c.password.is_empty()
             && let Some(token) = self.login_state(c).await?.token
         {
             headers.insert(header::COOKIE, token);
-        }
+            without_password = c.without_password();
+            &without_password
+        } else {
+            c
+        };
         let (client, method) = match operation {
             Operation::GetApi => (&self.api_reads, Method::GET),
             Operation::GetMedia => (&self.media_reads, Method::GET),
@@ -508,7 +358,7 @@ impl Upstream {
         }
         let send = async {
             if matches!(operation, Operation::GetApi | Operation::GetMedia) {
-                Self::send_read(client, builder, headers, c, operation).await
+                self.send_read(client, builder, headers, c, operation).await
             } else {
                 builder
                     .headers(headers)
@@ -526,10 +376,11 @@ impl Upstream {
     }
 
     async fn send_read(
+        &self,
         client: &Client,
         builder: RequestBuilder,
         headers: HeaderMap,
-        credentials: &Credentials,
+        credentials: &UpstreamAccess,
         operation: Operation,
     ) -> Result<reqwest::Response, ApiError> {
         let api_deadline = (operation == Operation::GetApi).then(|| Instant::now() + API_TIMEOUT);
@@ -538,6 +389,7 @@ impl Upstream {
             .send()
             .await
             .map_err(|_| ApiError::Unavailable)?;
+        let immich_origin = response.url().origin();
         let mut within_immich = true;
         for requests_sent in 1..=MAX_REQUESTS_PER_CHAIN {
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
@@ -553,7 +405,16 @@ impl Upstream {
                 .url()
                 .join(location.to_str().map_err(|_| ApiError::Internal)?)
                 .map_err(|_| ApiError::Internal)?;
-            within_immich &= response.url().origin() == next.origin();
+            let destination = next.origin();
+            if !next.username().is_empty()
+                || next.password().is_some()
+                || (destination != immich_origin
+                    && (operation != Operation::GetMedia
+                        || !self.media_redirect_origins.contains(&destination)))
+            {
+                return Err(ApiError::Unavailable);
+            }
+            within_immich &= destination == immich_origin;
             let mut get = client.get(next);
             if let Some(deadline) = api_deadline {
                 get = get.timeout(deadline.saturating_duration_since(Instant::now()));
@@ -586,7 +447,7 @@ impl Upstream {
         }
     }
 
-    async fn fetch_link(&self, c: &Credentials) -> Result<reqwest::Response, ShareReadError> {
+    async fn fetch_link(&self, c: &UpstreamAccess) -> Result<reqwest::Response, ShareReadError> {
         let r = self
             .request(
                 Operation::GetApi,
@@ -631,7 +492,7 @@ impl Upstream {
 
     pub(crate) async fn load(
         &self,
-        c: &Credentials,
+        c: &UpstreamAccess,
     ) -> Result<CheckedShare<model::SharedLink>, RejectedShare> {
         let access = self.link_response(c).await?;
         let link: model::SharedLink = model::decode(
@@ -641,24 +502,48 @@ impl Upstream {
                 .await
                 .map_err(|_| ApiError::Internal)?,
         )?;
-        let change = if link.expired() {
-            AccessChange::Expired
-        } else {
-            access.change
-        };
-        Ok(CheckedShare {
+        Ok(Self::checked_link(link, access.credentials, access.change))
+    }
+
+    pub(crate) async fn verify_password(
+        &self,
+        c: &UpstreamAccess,
+    ) -> Result<CheckedShare<model::SharedLink>, RejectedShare> {
+        if c.password.is_empty() {
+            return self.load(c).await;
+        }
+        let (login, reply) = self.authenticate(c).await?;
+        let _ = c.login.set(login);
+        if let Some(reply) = reply
+            && let Ok(value) = reply.json().await
+            && let Ok(link) = model::decode::<model::SharedLink>(value)
+            && !link.id.is_empty()
+        {
+            return Ok(Self::checked_link(link, c.clone(), AccessChange::Unchanged));
+        }
+        self.load(c).await
+    }
+
+    fn checked_link(
+        link: model::SharedLink,
+        credentials: UpstreamAccess,
+        change: AccessChange,
+    ) -> CheckedShare<model::SharedLink> {
+        CheckedShare {
+            change: if link.expired() {
+                AccessChange::Expired
+            } else {
+                change
+            },
             resource: link,
-            credentials: access.credentials,
-            change,
-            check: access.check,
-        })
+            credentials,
+        }
     }
 
     async fn link_response(
         &self,
-        c: &Credentials,
+        c: &UpstreamAccess,
     ) -> Result<CheckedShare<reqwest::Response>, RejectedShare> {
-        let check = self.media_grants.checkpoint(c, c.checked_at());
         match self.fetch_link(c).await {
             Ok(link) => {
                 let (resource, credentials, change) = if c.password.is_empty() {
@@ -676,7 +561,6 @@ impl Upstream {
                     resource,
                     credentials,
                     change,
-                    check,
                 })
             }
             Err(ShareReadError::Upstream(error)) => Err(error.into()),
@@ -691,7 +575,6 @@ impl Upstream {
                     resource: link,
                     credentials: clean,
                     change: AccessChange::NowPublic,
-                    check,
                 })
             }
         }
@@ -699,7 +582,7 @@ impl Upstream {
 
     pub(crate) async fn check_access(
         &self,
-        c: &Credentials,
+        c: &UpstreamAccess,
     ) -> Result<CheckedShare<MediaAccess>, RejectedShare> {
         let access = self.link_response(c).await?;
         let resource: MediaAccess = access
@@ -707,69 +590,10 @@ impl Upstream {
             .json()
             .await
             .map_err(|_| ApiError::Internal)?;
-        let ttl = resource.ttl()?;
-        self.media_grants
-            .remember(&access.credentials, ttl, &access.check, Instant::now());
         Ok(CheckedShare {
             resource,
             credentials: access.credentials,
             change: access.change,
-            check: access.check,
-        })
-    }
-
-    pub(crate) fn remember_link(&self, access: &CheckedShare<model::SharedLink>) {
-        if let Some(ttl) = access.resource.remaining_access(MEDIA_GRANT_TTL) {
-            self.media_grants
-                .remember(&access.credentials, ttl, &access.check, Instant::now());
-        }
-    }
-
-    pub(crate) fn invalidate_media(
-        &self,
-        c: &Credentials,
-        revocation: Revocation,
-        checked_at: Instant,
-        invalidate_sessions: impl FnOnce(),
-    ) {
-        let _grants = self.media_grants.invalidate(c, revocation, checked_at);
-        invalidate_sessions();
-    }
-
-    pub(crate) fn with_current_check<T, R>(
-        &self,
-        access: &CheckedShare<T>,
-        action: impl FnOnce(Instant) -> R,
-    ) -> Option<R> {
-        access.check.revision.as_ref()?;
-        let state = self.media_grants.0.lock().unwrap();
-        state
-            .current(&access.check)
-            .then(|| action(access.check.started))
-    }
-
-    pub(crate) async fn authorize(
-        &self,
-        c: &Credentials,
-    ) -> Result<CheckedShare<()>, RejectedShare> {
-        let now = Instant::now();
-        if self.media_grants.lookup(c, now) {
-            return Ok(CheckedShare {
-                resource: (),
-                credentials: c.clone(),
-                change: AccessChange::Unchanged,
-                check: GrantCheck {
-                    started: now,
-                    key: MediaGrants::key(c),
-                    revision: None,
-                },
-            });
-        }
-        self.check_access(c).await.map(|access| CheckedShare {
-            resource: (),
-            credentials: access.credentials,
-            change: access.change,
-            check: access.check,
         })
     }
 }
@@ -789,147 +613,6 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         format!("http://{addr}")
-    }
-
-    #[test]
-    fn media_grants_expire_without_sliding_and_are_scoped_to_each_credential() {
-        let grants = MediaGrants::default();
-        let now = Instant::now();
-        let c = Credentials {
-            key: "shared".into(),
-            password: "one".into(),
-            ..Default::default()
-        };
-        grants.remember(&c, HOUR, &grants.checkpoint(&c, now), now);
-        assert!(grants.lookup(&c, now + MEDIA_GRANT_TTL - Duration::from_secs(1)));
-        assert!(!grants.lookup(&c, now + MEDIA_GRANT_TTL));
-        assert!(!grants.lookup(
-            &Credentials {
-                slug: true,
-                ..c.clone()
-            },
-            now
-        ));
-        assert!(!grants.lookup(
-            &Credentials {
-                password: "two".into(),
-                ..c.clone()
-            },
-            now
-        ));
-        assert!(!grants.lookup(&c.without_password(), now));
-        grants.remember(&c, Duration::from_secs(2), &grants.checkpoint(&c, now), now);
-        assert!(!grants.lookup(&c, now + Duration::from_secs(2)));
-    }
-
-    #[test]
-    fn public_transition_discards_protected_grants_without_restoring_inflight_checks() {
-        let grants = MediaGrants::default();
-        let now = Instant::now();
-        let old = Credentials {
-            key: "shared".into(),
-            password: "old".into(),
-            ..Default::default()
-        };
-        let other_password = Credentials {
-            password: "other".into(),
-            ..old.clone()
-        };
-        let public = old.without_password();
-        let other_link = Credentials {
-            key: "elsewhere".into(),
-            ..old.clone()
-        };
-        let inflight = grants.checkpoint(&old, now);
-        let unrelated = grants.checkpoint(&other_link, now);
-        for credentials in [&old, &other_password, &public] {
-            grants.remember(credentials, HOUR, &grants.checkpoint(credentials, now), now);
-        }
-
-        drop(grants.invalidate(&old, Revocation::Credential, now));
-        assert!(!grants.lookup(&old, now));
-        assert!(grants.lookup(&other_password, now));
-
-        drop(grants.invalidate(&old, Revocation::ProtectedLink, now));
-        assert!(!grants.lookup(&other_password, now));
-        assert!(grants.lookup(&public, now));
-        grants.remember(&other_link, HOUR, &unrelated, now);
-        assert!(grants.lookup(&other_link, now));
-
-        grants.remember(&old, HOUR, &inflight, now);
-        assert!(!grants.lookup(&old, now));
-        let confirmed_at = now + Duration::from_secs(1);
-        grants.remember(
-            &old,
-            HOUR,
-            &grants.checkpoint(&old, confirmed_at),
-            confirmed_at,
-        );
-        assert!(grants.lookup(&old, confirmed_at));
-
-        drop(grants.invalidate(&public, Revocation::Link, confirmed_at));
-        assert!(!grants.lookup(&old, confirmed_at));
-        assert!(!grants.lookup(&public, now));
-        assert!(grants.lookup(&other_link, now));
-    }
-
-    #[test]
-    fn older_outcomes_keep_grants_confirmed_by_a_newer_check() {
-        let grants = MediaGrants::default();
-        let denied_at = Instant::now();
-        let confirmed_at = denied_at + Duration::from_secs(1);
-        let c = Credentials {
-            key: "shared".into(),
-            password: "pass".into(),
-            ..Default::default()
-        };
-        let older = grants.checkpoint(&c, denied_at);
-        grants.remember(&c, HOUR, &grants.checkpoint(&c, confirmed_at), confirmed_at);
-        grants.remember(&c, Duration::from_secs(10), &older, confirmed_at);
-        for scope in [
-            Revocation::Credential,
-            Revocation::MediaGrant,
-            Revocation::Link,
-        ] {
-            drop(grants.invalidate(&c, scope, denied_at));
-            assert!(grants.lookup(&c, confirmed_at + Duration::from_secs(10)));
-        }
-    }
-
-    #[test]
-    fn a_revoked_check_cannot_start_a_session() {
-        let upstream = Upstream::new("http://127.0.0.1:1").unwrap();
-        let now = Instant::now();
-        let credentials = Credentials {
-            key: "shared".into(),
-            password: "pass".into(),
-            ..Default::default()
-        };
-        let checked = CheckedShare {
-            resource: model::SharedLink::default(),
-            check: upstream.media_grants.checkpoint(&credentials, now),
-            credentials,
-            change: AccessChange::Unchanged,
-        };
-        assert_eq!(
-            upstream.with_current_check(&checked, |started| started),
-            Some(now)
-        );
-        let confirmed_at = now + Duration::from_secs(1);
-        let fresh = CheckedShare {
-            resource: model::SharedLink::default(),
-            check: upstream
-                .media_grants
-                .checkpoint(&checked.credentials, confirmed_at),
-            credentials: checked.credentials.clone(),
-            change: AccessChange::Unchanged,
-        };
-        upstream.invalidate_media(&checked.credentials, Revocation::Link, now, || {});
-        assert!(upstream.with_current_check(&checked, |_| ()).is_none());
-        assert_eq!(
-            upstream.with_current_check(&fresh, |started| started),
-            Some(confirmed_at)
-        );
     }
 
     #[tokio::test]
@@ -952,6 +635,7 @@ mod tests {
             }),
         ))
         .await;
+        let allowed = [storage.clone()];
         let api = origin(
             Router::new()
                 .route(
@@ -965,12 +649,17 @@ mod tests {
                 )
                 .route(
                     "/play",
-                    get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/storage")]) }),
+                    get(|uri: Uri, headers: HeaderMap| async move {
+                        assert_eq!(uri.query(), Some("key=album"));
+                        assert!(!headers.contains_key("x-immich-share-password"));
+                        assert_eq!(headers[header::COOKIE], "immich_shared_link_token=fixture");
+                        (StatusCode::FOUND, [(header::LOCATION, "/storage")])
+                    }),
                 )
                 .route(
                     "/storage",
                     get(move |headers: HeaderMap| async move {
-                        assert_eq!(headers["x-immich-share-password"], "fixture");
+                        assert!(!headers.contains_key("x-immich-share-password"));
                         assert_eq!(headers["x-immich-share-key"], "album");
                         assert_eq!(headers[header::COOKIE], "immich_shared_link_token=fixture");
                         (
@@ -984,15 +673,21 @@ mod tests {
                 ),
         )
         .await;
-        let client = Upstream::new(&api).unwrap();
-        let creds = Credentials {
-            key: "album".into(),
-            slug: false,
-            password: "fixture".into(),
-            ..Default::default()
-        };
+        let client = Upstream::new(&api, &allowed).unwrap();
+        let creds = UpstreamAccess::new(ShareRef::Key("album".into()), "fixture".into());
         let headers =
             HeaderMap::from_iter([(header::RANGE, HeaderValue::from_static("bytes=0-3"))]);
+        for (upstream, operation) in [
+            (&Upstream::new(&api, &[]).unwrap(), Operation::GetMedia),
+            (&client, Operation::GetApi),
+        ] {
+            assert!(matches!(
+                upstream
+                    .request(operation, "/play", &creds, &[], headers.clone(), None)
+                    .await,
+                Err(ApiError::Unavailable)
+            ));
+        }
         let res = client
             .request(Operation::GetMedia, "/play", &creds, &[], headers, None)
             .await
@@ -1019,6 +714,7 @@ mod tests {
             }),
         ))
         .await;
+        let allowed = [storage.clone()];
         let api = origin(
             Router::new()
                 .route(
@@ -1041,13 +737,8 @@ mod tests {
                 ),
         )
         .await;
-        let upstream = Upstream::new(&api).unwrap();
-        let creds = Credentials {
-            key: "album".into(),
-            slug: false,
-            password: String::new(),
-            ..Default::default()
-        };
+        let upstream = Upstream::new(&api, &allowed).unwrap();
+        let creds = UpstreamAccess::new(ShareRef::Key("album".into()), String::new());
         for (remaining, expected) in [(7, Ok(StatusCode::OK)), (8, Err(ApiError::Unavailable))] {
             let result = upstream
                 .request(
@@ -1101,13 +792,8 @@ mod tests {
                 }),
             ))
             .await;
-            let upstream = Upstream::new(&api).unwrap();
-            let creds = Credentials {
-                key: "album".into(),
-                slug: false,
-                password: "old".into(),
-                ..Default::default()
-            };
+            let upstream = Upstream::new(&api, &[]).unwrap();
+            let creds = UpstreamAccess::new(ShareRef::Key("album".into()), "old".into());
             let result = upstream.load(&creds).await;
             if retry {
                 let access = result.unwrap();

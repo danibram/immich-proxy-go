@@ -5,7 +5,7 @@ import type { DownloadMedia } from '~/utils/bulkDownload';
 
 export type DemoShare = Pick<
   typeof api,
-  'getSharedLink' | 'validatePassword' | 'getAsset' | 'checkUploads' | 'uploadAsset' | 'getVideoUrl'
+  'getSharedLink' | 'validatePassword' | 'getAsset' | 'uploadAsset' | 'getVideoUrl'
 > & DownloadMedia & {
   albumName: () => string;
   getThumbnailUrl: (id: string) => string;

@@ -1,6 +1,6 @@
 use axum::{
     body::Body,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderValue, StatusCode},
     response::Response,
 };
 use base64::{Engine, engine::general_purpose};
@@ -14,19 +14,15 @@ use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
 use super::{Access, Fault, spool::Session};
-use crate::{App, error, immich::Operation};
+use crate::{App, error, immich::UploadMode};
 
 const READ_BUFFER: usize = 64 * 1024;
 
-pub(super) fn multipart(form: Form) -> (HeaderMap, reqwest::Body) {
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        "content-type",
-        format!("multipart/form-data; boundary={}", form.boundary())
-            .parse()
-            .unwrap(),
-    );
-    (headers, reqwest::Body::wrap_stream(form.into_stream()))
+pub(super) fn multipart(form: Form) -> (HeaderValue, reqwest::Body) {
+    let content_type = format!("multipart/form-data; boundary={}", form.boundary())
+        .parse()
+        .unwrap();
+    (content_type, reqwest::Body::wrap_stream(form.into_stream()))
 }
 
 pub(super) async fn verify(session: &Session) -> Result<(), Fault> {
@@ -102,27 +98,31 @@ pub(super) fn form(session: Arc<Session>) -> Form {
         .text("fileModifiedAt", meta.modified.clone())
 }
 
-pub(super) async fn complete(app: &App, access: &Access, session: Arc<Session>) -> Response {
+pub(super) async fn complete(
+    app: &App,
+    credentials: &crate::share::Credentials,
+    session: Arc<Session>,
+) -> Response {
     if let Err(e) = verify(&session).await {
         return e.response();
     }
-    let (mut headers, body) = multipart(form(session.clone()));
-    if !session.meta.checksum.is_empty() {
-        headers.insert("x-immich-checksum", session.meta.checksum.parse().unwrap());
+    let access = match super::authorize(app, credentials).await {
+        Ok(access) => access,
+        Err(response) => return response,
+    };
+    if access.link_id != session.link_id || session.expired() {
+        return Fault::missing().response();
     }
+    if !app.share_access.sessions.is_active(credentials) {
+        return crate::immich::ApiError::Password.response();
+    }
+    let (content_type, body) = multipart(form(session.clone()));
     let resp = app
         .upstream
-        .request(
-            Operation::Upload,
-            "/api/assets",
-            &access.c,
-            &[],
-            headers,
-            Some(body),
-        )
+        .upload(access.c.upstream(), content_type, body, UploadMode::Spooled)
         .await;
     match resp {
-        Ok(resp) => relay(app, access, resp).await,
+        Ok(resp) => relay(app, &access, resp).await,
         Err(_) => error(500, "Failed to upload asset"),
     }
 }
@@ -133,31 +133,20 @@ pub(super) async fn relay(app: &App, access: &Access, resp: reqwest::Response) -
     let Ok(bytes) = resp.bytes().await else {
         return error(500, "Failed to read upload response");
     };
+    if status == StatusCode::OK
+        && let Ok(result) = serde_json::from_slice::<Value>(&bytes)
+        && result["status"] == "duplicate"
+    {
+        return crate::json(200, &json!({"status":"duplicate"}));
+    }
     if status == StatusCode::CREATED
         && let Some(album) = &access.album
         && let Ok(result) = serde_json::from_slice::<Value>(&bytes)
         && let Some(id) = result["id"].as_str().filter(|s| !s.is_empty())
-        && !app.upstream.supports_login(&access.c).await
     {
-        let mut add_headers = HeaderMap::new();
-        add_headers.insert("content-type", "application/json".parse().unwrap());
-        let path = format!("/api/albums/{album}/assets");
-        let body = json!({"ids":[id]}).to_string().into();
-        let added = app
-            .upstream
-            .request(
-                Operation::PutApi,
-                &path,
-                &access.c,
-                &[],
-                add_headers,
-                Some(body),
-            )
+        app.upstream
+            .attach_uploaded_asset(access.c.upstream(), album, id)
             .await;
-        match added {
-            Ok(r) if r.status().is_success() || r.status() == StatusCode::FORBIDDEN => {}
-            _ => eprintln!("Failed to add uploaded asset to album"),
-        }
     }
     headers.remove("transfer-encoding");
     headers.remove("connection");

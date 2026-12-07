@@ -146,6 +146,9 @@ function parseUploadResult(result: XhrResult): UploadResult {
   }
   try {
     const body: unknown = JSON.parse(result.responseText);
+    if (body && typeof body === 'object' && 'status' in body && body.status === 'duplicate') {
+      return { status: 'duplicate' };
+    }
     if (body && typeof body === 'object' && 'id' in body && typeof body.id === 'string') {
       if (!('status' in body)) return { id: body.id };
       if (typeof body.status === 'string') return { id: body.id, status: body.status };
@@ -159,7 +162,7 @@ function parseUploadResult(result: XhrResult): UploadResult {
 export async function uploadAsset(
   baseUrl: string,
   file: File,
-  { onProgress, checksum, onForwarding }: Partial<UploadOptions> = {}
+  { onProgress, onForwarding }: Partial<UploadOptions> = {}
 ): Promise<UploadResult> {
   const formData = new FormData();
 
@@ -173,7 +176,6 @@ export async function uploadAsset(
     url: `${baseUrl}/assets`,
     body: formData,
     onBodySent: onForwarding,
-    headers: checksum ? { 'x-immich-checksum': checksum } : undefined,
     onProgress: onProgress ? (loaded, total) => onProgress((loaded / total) * 100) : undefined,
     stallMs: uploadStallMs(),
     timeoutMs: uploadTimeoutMs(),

@@ -166,13 +166,6 @@ export function createDemoShare(mode: DemoMode, signal: AbortSignal): DemoShare 
       signal.throwIfAborted();
       return new Blob([zipSync(entries, { level: 0 })], { type: 'application/zip' });
     },
-    async checkUploads(files) {
-      return files.map((file) => ({
-        ...file,
-        exists: uploads.has(file.checksum),
-        assetId: uploads.get(file.checksum),
-      }));
-    },
     async uploadAsset(file, { onProgress, checksum } = {}) {
       if (file.size === 0) throw new ApiError(400, 'Empty file');
       if (file.size > maxFileSize) throw new ApiError(413, 'File exceeds the demo limit');

@@ -36,6 +36,24 @@ def album(version):
     return result
 
 
+def link_details(f, value, share):
+    link = {"id": "test-link", "key": value, "type": "ALBUM", "album": album(f.version),
+            "allowUpload": share != "readonly" and value not in f.upload_disabled, "allowDownload": share != "view",
+            "showMetadata": share != "view", "token": "fixture-internal"}
+    if share == "expired":
+        link["expiresAt"] = "2020-01-01T00:00:00Z"
+    if value in f.link_expiry:
+        link["expiresAt"] = f.link_expiry[value]
+    if share == "single":
+        link.update(type="INDIVIDUAL", assets=[asset(IMAGE)])
+        del link["album"]
+    if share in {"null-entries", "null-assets", "empty-assets"}:
+        assets = {"null-entries": [None, {}, asset(IMAGE)], "null-assets": None, "empty-assets": []}
+        link.update(type="INDIVIDUAL", assets=assets[share])
+        del link["album"]
+    return link
+
+
 class Fixture(ThreadingHTTPServer):
     def __init__(self, version):
         super().__init__(("127.0.0.1", 0), Handler)
@@ -46,6 +64,7 @@ class Fixture(ThreadingHTTPServer):
         self.link_expiry = {}
         self.login_failure = {}
         self.denied_media = set()
+        self.upload_disabled = set()
         self.errors = []
         self.lock = threading.Lock()
         self.started_media = threading.Event()
@@ -117,7 +136,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"message": "Shared link is not password protected"})
             if supplied != PASSWORD:
                 return self.send(401, {})
-            return self.send(201, {}, headers={"Set-Cookie": "immich_shared_link_token=test-token"})
+            return self.send(201, link_details(f, value, share),
+                             headers={"Set-Cookie": "immich_shared_link_token=test-token"})
         if locked:
             authorized = (password == PASSWORD if f.version == 2 or f.login_failure.get(value) == 400 else
                           self.headers.get("Cookie") == "immich_shared_link_token=test-token")
@@ -132,21 +152,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404, {})
             if share == "error" or (share == "recover" and count == 1):
                 return self.send(503, {})
-            link = {"id": "test-link", "key": value, "type": "ALBUM", "album": album(f.version),
-                    "allowUpload": share != "readonly", "allowDownload": share != "view",
-                    "showMetadata": share != "view", "token": "fixture-internal"}
-            if share == "expired":
-                link["expiresAt"] = "2020-01-01T00:00:00Z"
-            if value in f.link_expiry:
-                link["expiresAt"] = f.link_expiry[value]
-            if share == "single":
-                link.update(type="INDIVIDUAL", assets=[asset(IMAGE)])
-                del link["album"]
-            if share in {"null-entries", "null-assets", "empty-assets"}:
-                assets = {"null-entries": [None, {}, asset(IMAGE)], "null-assets": None, "empty-assets": []}
-                link.update(type="INDIVIDUAL", assets=assets[share])
-                del link["album"]
-            return self.send(200, link)
+            return self.send(200, link_details(f, value, share))
         if path == f"/api/albums/{ALBUM}" and self.command == "GET":
             return self.send(200, album(f.version))
         if path == f"/api/albums/{ALBUM}/assets" and self.command == "PUT":
@@ -154,6 +160,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Unexpected album addition")
             return self.send(200, [])
         if path.startswith("/api/timeline/") and q.get("albumId") == ALBUM and f.version == 3:
+            if share == "paged":
+                months = {"2024-02-01": VIDEO, "2024-01-01": IMAGE, "2023-12-01": TRASH}
+                if path.endswith("/buckets"):
+                    return self.send(200, [{"timeBucket": m, "count": 1} for m in reversed(months)])
+                month = q.get("timeBucket")
+                if month not in months:
+                    return self.send(404, {})
+                return self.send(200, {"id": [months[month]], "isImage": [month != "2024-02-01"],
+                                       "isTrashed": [month == "2023-12-01"]})
             bucket = "2024-01-01"
             if share == "null-buckets":
                 if path.endswith("/buckets"):
@@ -176,19 +191,13 @@ class Handler(BaseHTTPRequestHandler):
                     f"Content-Type: {kind}\r\n\r\n".encode() + data)
                 fields = {p.get_param("name", header="content-disposition"): p for p in envelope.iter_parts()}
                 part = fields["assetData"]
-                if part.get_filename() == "probe.xyz":
-                    if checksum == DUP:
-                        return self.send(200, {"id": IMAGE, "status": "duplicate"})
-                    if checksum == "3" * 40:
-                        return self.send(503, {})
-                    return self.send(400, {})
                 data = part.get_payload(decode=True)
                 if data == FIRST + TAIL:
                     if part.get_filename() != "upload.jpg" or part.get_content_type() != "image/jpeg":
                         raise ValueError("Chunked forward lost file metadata")
-                    if fields["deviceId"].get_payload() != "web" or checksum != CHECKSUM:
-                        raise ValueError("Chunked forward lost checksum or device")
-            if checksum == DUP and data == DUPLICATE_BYTES:
+                    if fields["deviceId"].get_payload() != "web":
+                        raise ValueError("Chunked forward lost device metadata")
+            if data == DUPLICATE_BYTES:
                 return self.send(200, {"id": IMAGE, "status": "duplicate"})
             f.uploads.append((value, data, checksum))
             return self.send(201, {"id": IMAGE, "status": "created"})

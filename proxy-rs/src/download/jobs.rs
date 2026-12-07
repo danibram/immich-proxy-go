@@ -1,10 +1,20 @@
-use crate::share::Credentials;
+use crate::share::{Credentials, ShareOwner, ShareRef};
+use chrono::{DateTime, FixedOffset, Utc};
 use digest::CtOutput;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex};
 use tempfile::TempPath;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
+
+fn share_digest(share: &ShareRef) -> CtOutput<Sha256> {
+    Sha256::new()
+        .chain_update([u8::from(matches!(share, ShareRef::Slug(_)))])
+        .chain_update(share.value().as_bytes())
+        .finalize()
+        .into()
+}
 
 #[derive(Clone)]
 pub(super) enum State {
@@ -16,7 +26,8 @@ pub(super) enum State {
 #[derive(Clone)]
 pub(super) struct Job {
     key: CtOutput<Sha256>,
-    slug: bool,
+    owner: ShareOwner,
+    access_until: Option<DateTime<FixedOffset>>,
     pub(super) filename: String,
     pub(super) state: State,
     progress: usize,
@@ -41,47 +52,56 @@ impl Job {
     }
 }
 
-#[derive(Default)]
-pub struct Jobs(Arc<Mutex<HashMap<String, Job>>>);
+pub struct Jobs {
+    entries: Arc<Mutex<HashMap<String, Job>>>,
+    slots: Option<Arc<Semaphore>>,
+}
 
 impl Jobs {
+    pub fn new(limit: i64) -> Self {
+        let cap = usize::try_from(limit).unwrap_or(0);
+        Self {
+            entries: Arc::default(),
+            slots: (cap > 0).then(|| Arc::new(Semaphore::new(cap.min(Semaphore::MAX_PERMITS)))),
+        }
+    }
+
+    pub(super) fn reserve(&self) -> Result<Option<OwnedSemaphorePermit>, TryAcquireError> {
+        self.slots
+            .as_ref()
+            .map(|slots| slots.clone().try_acquire_owned())
+            .transpose()
+    }
+
     pub(super) fn create(
         &self,
         c: &Credentials,
         share_id: String,
         filename: String,
         asset_ids: Vec<String>,
-        cap: usize,
-    ) -> Option<String> {
-        let mut jobs = self.0.lock().unwrap();
-        if cap > 0
-            && jobs
-                .values()
-                .filter(|j| matches!(j.state, State::Processing))
-                .count()
-                >= cap
-        {
-            return None;
-        }
+        access_until: Option<DateTime<FixedOffset>>,
+    ) -> String {
+        let mut jobs = self.entries.lock().unwrap();
         loop {
             let id = format!("{:032x}", rand::random::<u128>());
             if let Entry::Vacant(slot) = jobs.entry(id.clone()) {
                 slot.insert(Job {
-                    key: Sha256::digest(c.key.as_bytes()).into(),
-                    slug: c.slug,
+                    key: share_digest(c.share()),
+                    owner: c.owner(),
+                    access_until,
                     filename,
                     share_id: share_id.into(),
                     asset_ids: asset_ids.into(),
                     progress: 0,
                     state: State::Processing,
                 });
-                return Some(id);
+                return id;
             }
         }
     }
 
     pub(super) fn staged(&self, id: &str) {
-        if let Some(job) = self.0.lock().unwrap().get_mut(id) {
+        if let Some(job) = self.entries.lock().unwrap().get_mut(id) {
             job.progress += 1;
         }
     }
@@ -93,20 +113,31 @@ impl Jobs {
         retention: std::time::Duration,
     ) {
         {
-            let mut jobs = self.0.lock().unwrap();
+            let mut jobs = self.entries.lock().unwrap();
             let Some(job) = jobs.get_mut(&id) else { return };
             match result {
                 Ok(file) => job.state = State::Ready(Arc::new(file)),
                 Err(message) => job.state = State::Failed(message),
             }
         }
-        let jobs = Arc::downgrade(&self.0);
+        let jobs = Arc::downgrade(&self.entries);
         tokio::spawn(async move {
             tokio::time::sleep(retention).await;
             if let Some(jobs) = jobs.upgrade() {
                 jobs.lock().unwrap().remove(&id);
             }
         });
+    }
+
+    pub(super) fn progress(&self, id: &str, c: &Credentials) -> Result<Value, (u16, &'static str)> {
+        let job = self.lookup(id, c)?;
+        if job.owner != c.owner() {
+            return Err((404, "Job not found"));
+        }
+        if job.access_until.is_some_and(|until| Utc::now() >= until) {
+            return Err((410, "Shared link has expired"));
+        }
+        Ok(job.status(id))
     }
 
     pub(super) fn lookup(&self, id: &str, c: &Credentials) -> Result<Job, (u16, &'static str)> {
@@ -120,15 +151,11 @@ impl Jobs {
         {
             return Err((400, "Invalid job ID format"));
         }
-        self.0
+        self.entries
             .lock()
             .unwrap()
             .get(id)
-            .filter(|j| {
-                !c.key.is_empty()
-                    && c.slug == j.slug
-                    && j.key == Sha256::digest(c.key.as_bytes()).into()
-            })
+            .filter(|j| !c.share().value().is_empty() && j.key == share_digest(c.share()))
             .cloned()
             .ok_or((404, "Job not found"))
     }

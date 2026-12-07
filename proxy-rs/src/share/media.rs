@@ -4,14 +4,14 @@ use crate::immich::model::SharedLink;
 use axum::{
     body::Body,
     extract::Request,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::Response,
 };
 
 use crate::{
     App, error,
-    immich::{ApiError, CheckedShare, Operation},
-    share::Credentials,
+    immich::{ApiError, Media, ThumbnailSize},
+    share::{Credentials, LinkOperation},
     valid_uuid,
 };
 
@@ -19,7 +19,7 @@ const PRIVATE: &str = "no-store, no-cache, must-revalidate, private";
 
 fn thumbnail_cache(app: &App, c: &Credentials) -> Option<String> {
     let opts = &app.config.options;
-    if c.password.is_empty() {
+    if c.upstream().password().is_empty() {
         (opts.share_media_cache_ttl > 0)
             .then(|| format!("public, max-age={}", opts.share_media_cache_ttl))
     } else {
@@ -65,25 +65,6 @@ fn passthrough(upstream: reqwest::Response, cache: Option<String>) -> Response {
         .expect("valid media headers")
 }
 
-async fn get_thumbnail(
-    app: &App,
-    c: &Credentials,
-    id: &str,
-    size: &str,
-) -> Result<reqwest::Response, ApiError> {
-    let query = [("size", size)];
-    app.upstream
-        .request(
-            Operation::GetMedia,
-            &format!("/api/assets/{id}/thumbnail"),
-            c,
-            if size.is_empty() { &[] } else { &query },
-            HeaderMap::new(),
-            None,
-        )
-        .await
-}
-
 pub async fn thumbnail(app: App, c: Credentials, req: Request, id: &str, ext: &str) -> Response {
     if !matches!(ext, "webp" | "jpg") {
         return error(404, "404 page not found");
@@ -95,55 +76,44 @@ pub async fn thumbnail(app: App, c: Credentials, req: Request, id: &str, ext: &s
         .find(|(k, _)| k == "size")
         .map(|(_, v)| v.into_owned())
         .unwrap_or_default();
-    if !matches!(size.as_str(), "" | "thumbnail" | "preview" | "fullsize") {
+    let Some(size) = ThumbnailSize::parse(&size) else {
         return error(400, "Invalid size parameter");
-    }
-    let credentials = if size == "fullsize" {
-        if app.config.options.max_zoom_quality != "fullsize" {
-            return error(403, "Full-size viewing is disabled");
+    };
+    let fullsize = size == ThumbnailSize::Fullsize;
+    let credentials = if fullsize {
+        match app.authorize_link(&c, LinkOperation::Fullsize).await {
+            Ok(access) => access.credentials.into_upstream(),
+            Err(response) => return response,
         }
-        let CheckedShare {
-            resource: link,
-            credentials: creds,
-            ..
-        } = match app.load_share(&c).await {
-            Ok(link) => link,
-            Err(err) => return err.response(),
-        };
-        if link.expired() {
-            return error(410, "Shared link has expired");
-        }
-        if !link.allow_download {
-            return error(403, "Full-size viewing is disabled for this share");
-        }
-        creds
     } else {
-        match app.authorize_media(&c).await {
+        match app.authorize_preview(&c).await {
             Ok(access) => access,
             Err(err) => return err.response(),
         }
     };
-    match get_thumbnail(&app, &credentials, id, &size).await {
+    match app
+        .upstream
+        .media(&credentials, id, Media::Thumbnail(size))
+        .await
+    {
         Ok(resp) => {
-            let cache = (size != "fullsize")
-                .then(|| thumbnail_cache(&app, &c))
-                .flatten();
+            let cache = (!fullsize).then(|| thumbnail_cache(&app, &c)).flatten();
             passthrough(resp, cache)
         }
         Err(_) => error(500, "Failed to get thumbnail"),
     }
 }
 
-fn raw_asset(link: &SharedLink, fullsize: bool) -> (&str, &str) {
+fn raw_asset(link: &SharedLink, policy: super::LinkPolicy) -> (&str, ThumbnailSize) {
     let assets = link.assets.as_deref().unwrap_or_default();
     if link.r#type == "INDIVIDUAL"
         && let [asset] = assets
         && asset.r#type == "IMAGE"
     {
-        let size = if fullsize && link.allow_download {
-            "fullsize"
+        let size = if policy.fullsize() {
+            ThumbnailSize::Fullsize
         } else {
-            "preview"
+            ThumbnailSize::Preview
         };
         return (&asset.id, size);
     }
@@ -159,28 +129,22 @@ fn raw_asset(link: &SharedLink, fullsize: bool) -> (&str, &str) {
         })
         .or_else(|| assets.first().map(|asset| asset.id.as_str()))
         .unwrap_or_default();
-    (cover, "thumbnail")
+    (cover, ThumbnailSize::Thumbnail)
 }
 
 pub async fn raw(app: App, c: Credentials, _req: Request) -> Response {
-    let CheckedShare {
-        resource: link,
-        credentials: creds,
-        ..
-    } = match app.load_share(&c).await {
-        Ok(link) => link,
-        Err(err) => return err.response(),
+    let access = match app.authorize_link(&c, LinkOperation::View).await {
+        Ok(access) => access,
+        Err(response) => return response,
     };
-    if link.expired() {
-        return error(410, "Shared link has expired");
-    }
-    let (id, size) = raw_asset(&link, app.config.options.max_zoom_quality == "fullsize");
+    let (id, size) = raw_asset(&access.link, access.policy);
+    let creds = access.credentials.upstream();
     if !valid_uuid(id) {
         error(404, "404 page not found")
     } else {
-        match get_thumbnail(&app, &creds, id, size).await {
+        match app.upstream.media(creds, id, Media::Thumbnail(size)).await {
             Ok(resp) => {
-                let cache = if size == "fullsize" {
+                let cache = if size == ThumbnailSize::Fullsize {
                     None
                 } else {
                     thumbnail_cache(&app, &c)
@@ -196,24 +160,14 @@ pub async fn video(app: App, c: Credentials, req: Request, id: &str) -> Response
     if !valid_uuid(id) {
         return error(400, "Invalid asset ID format");
     }
-    let credentials = match app.authorize_media(&c).await {
+    let credentials = match app.authorize_preview(&c).await {
         Ok(access) => access,
         Err(err) => return err.response(),
     };
-    let mut headers = HeaderMap::new();
-    if let Some(range) = req.headers().get(header::RANGE) {
-        headers.insert(header::RANGE, range.clone());
-    }
+    let range = req.headers().get(header::RANGE).cloned();
     match app
         .upstream
-        .request(
-            Operation::GetMedia,
-            &format!("/api/assets/{id}/video/playback"),
-            &credentials,
-            &[],
-            headers,
-            None,
-        )
+        .media(&credentials, id, Media::Video { range })
         .await
     {
         Ok(resp) => passthrough(resp, None),
@@ -396,33 +350,25 @@ pub async fn original(app: App, c: Credentials, _req: Request, id: &str) -> Resp
     if !valid_uuid(id) {
         return error(400, "Invalid asset ID format");
     }
-    let (_, creds) = match super::Transfer::Download.authorize(&app, &c).await {
+    let access = match app.authorize_link(&c, LinkOperation::Download).await {
         Ok(link) => link,
         Err(response) => return response,
     };
+    let creds = access.credentials.upstream();
     let quality = app.config.options.download_quality();
     let mut converted = None;
     if quality != "original" {
-        match app.upstream.asset_info(&creds, id).await {
+        match app.upstream.asset_info(creds, id).await {
             Ok(asset) if asset.r#type == "IMAGE" => converted = Some(asset),
             Ok(_) => (),
             Err(err) => return err.response(),
         }
     }
-    let response = if converted.is_some() {
-        get_thumbnail(&app, &creds, id, quality).await
-    } else {
-        app.upstream
-            .request(
-                Operation::GetMedia,
-                &format!("/api/assets/{id}/original"),
-                &creds,
-                &[],
-                HeaderMap::new(),
-                None,
-            )
-            .await
+    let media = match ThumbnailSize::parse(quality) {
+        Some(size) if converted.is_some() => Media::Thumbnail(size),
+        _ => Media::Original,
     };
+    let response = app.upstream.media(creds, id, media).await;
     let Ok(mut response) = response else {
         return error(500, "Failed to get original file");
     };
@@ -504,9 +450,17 @@ mod tests {
             json!({"type":"INDIVIDUAL","assets":[{"id":"a", "type":"IMAGE"}]}),
         )
         .unwrap();
-        assert_eq!(raw_asset(&link, true), ("a", "preview"));
+        let options = crate::config::OptionsConfig {
+            max_zoom_quality: "fullsize".into(),
+            ..crate::config::Config::default().options
+        };
+        let raw = |link: &SharedLink| {
+            let (id, size) = raw_asset(link, super::super::LinkPolicy::new(link, &options));
+            (id.to_owned(), size)
+        };
+        assert_eq!(raw(&link), ("a".into(), ThumbnailSize::Preview));
         link.allow_download = true;
-        assert_eq!(raw_asset(&link, true), ("a", "fullsize"));
+        assert_eq!(raw(&link), ("a".into(), ThumbnailSize::Fullsize));
         link.r#type = "ALBUM".into();
         link.album = Some(
             crate::immich::model::decode(
@@ -514,6 +468,6 @@ mod tests {
             )
             .unwrap(),
         );
-        assert_eq!(raw_asset(&link, true), ("cover", "thumbnail"));
+        assert_eq!(raw(&link), ("cover".into(), ThumbnailSize::Thumbnail));
     }
 }
