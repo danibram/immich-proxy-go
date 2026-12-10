@@ -63,7 +63,7 @@ jobs:
       - name: Record the published digest
         run: echo "${{ steps.build.outputs.digest }}" > "$RUNNER_TEMP/${{ matrix.arch }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: digest-${{ matrix.arch }}
           path: ${{ runner.temp }}/${{ matrix.arch }}
