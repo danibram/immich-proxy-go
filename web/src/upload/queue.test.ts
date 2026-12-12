@@ -37,6 +37,7 @@ function makeHarness(overrides: Partial<UploadQueueDeps> = {}): Harness {
   const retries: Harness['retries'] = [];
 
   const deps: UploadQueueDeps = {
+    needsChecksum: () => true,
     hashFile: vi.fn(async (file: File) => `sha1-of-${file.name}`),
     uploadFile: vi.fn(
       (file: File, opts: Parameters<UploadQueueDeps['uploadFile']>[1]) =>
@@ -82,6 +83,19 @@ const byName = (items: UploadQueueItem[], name: string) =>
   items.find((item) => item.file.name === name)!;
 
 describe('UploadQueue', () => {
+  it('starts direct uploads without reading the file or waiting for chunk checksums', async () => {
+    const h = makeHarness({ needsChecksum: file => file.size > 50 * MB });
+    const direct = makeFile('small.jpg');
+    const chunked = makeFile('large.mp4', 60 * MB);
+    h.queue.addFiles([chunked, direct]);
+
+    expect(h.uploads[0].file).toBe(direct);
+    expect(h.uploads[0].checksum).toBeUndefined();
+    await settle();
+    expect(h.deps.hashFile).toHaveBeenCalledExactlyOnceWith(chunked);
+    expect(h.uploads[1].checksum).toBe('sha1-of-large.mp4');
+  });
+
   it('hashes and uploads a selection to completion', async () => {
     const h = makeHarness();
     h.queue.addFiles([makeFile('a.jpg'), makeFile('b.jpg')]);

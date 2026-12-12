@@ -54,6 +54,12 @@ impl OptionsConfig {
 #[derive(Clone, Deserialize)]
 pub struct SecurityConfig {
     pub rate_limit: i64,
+    pub thumbnail_rate_limit: i64,
+    pub upstream_requests_per_second: u32,
+    pub max_concurrent_upstream_requests: usize,
+    pub max_temp_size: i64,
+    pub min_free_space: i64,
+    pub max_zip_size: i64,
     pub password_rate_limit: i64,
     pub max_upload_size: i64,
     pub allowed_origins: Vec<String>,
@@ -118,6 +124,9 @@ fn defaults() -> Value {
             "share_media_cache_ttl": 0, "protected_media_cache_ttl": 0
         },
         "security": {
+            "thumbnail_rate_limit": 1800, "upstream_requests_per_second": 256,
+            "max_concurrent_upstream_requests": 64,
+            "max_temp_size": 8192, "min_free_space": 1024, "max_zip_size": 2048,
             "rate_limit": 1000, "password_rate_limit": 5, "max_upload_size": 100,
             "allowed_origins": [], "enable_hsts": false,
             "hotlink_protection": false, "trust_proxy_headers": false, "force_secure_cookies": false,
@@ -184,6 +193,23 @@ impl Config {
             return Err("options.max_zoom_quality must be preview or fullsize".into());
         }
         let s = &self.security;
+        if !(2..=65536).contains(&s.max_concurrent_upstream_requests) {
+            return Err(
+                "security.max_concurrent_upstream_requests must be between 2 and 65536".into(),
+            );
+        }
+        if s.upstream_requests_per_second < 2 || s.thumbnail_rate_limit < 1 {
+            return Err("security.upstream_requests_per_second must be at least 2 and security.thumbnail_rate_limit must be positive".into());
+        }
+        for (name, value, min) in [
+            ("max_temp_size", s.max_temp_size, 1),
+            ("min_free_space", s.min_free_space, 0),
+            ("max_zip_size", s.max_zip_size, 1),
+        ] {
+            if !(min..=i64::MAX / (1024 * 1024)).contains(&value) {
+                return Err(format!("invalid size in MiB for security.{name}").into());
+            }
+        }
         if s.chunked_upload_enabled {
             if !(1..=95).contains(&s.upload_chunk_size) {
                 return Err("security.upload_chunk_size must be between 1 and 95 MB".into());
@@ -403,6 +429,26 @@ mod tests {
             cfg.security.upload_session_ttl,
             Duration::from_millis(3_723_500)
         );
+    }
+
+    #[test]
+    fn validate_public_limits() {
+        for security in [
+            json!({"thumbnail_rate_limit":0}),
+            json!({"upstream_requests_per_second":1}),
+            json!({"max_concurrent_upstream_requests":1}),
+            json!({"max_temp_size":0}),
+            json!({"max_zip_size":-1}),
+            json!({"min_free_space":-1}),
+            json!({"max_temp_size":i64::MAX}),
+        ] {
+            assert!(Config::from_sources(json!({"security":security}), |_| None).is_err());
+        }
+        let cfg = Config::from_sources(Value::Null, |k| {
+            (k == "IPP_SECURITY_MAX_TEMP_SIZE").then(|| "64".into())
+        })
+        .unwrap();
+        assert_eq!(cfg.security.max_temp_size, 64);
     }
 
     #[test]

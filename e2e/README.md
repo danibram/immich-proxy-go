@@ -95,7 +95,7 @@ When `--with-playwright` is set:
 | `web/e2e/share-proxy-options.spec.ts` | Download/upload/info visibility per share + global proxy flags |
 | `web/e2e/share-upload.spec.ts` | PNG/JPEG/HEIC uploads through `/share` and `/s`, album association, and exact original bytes |
 | `web/e2e/share-download.spec.ts` | Single + ZIP downloads through `/share` and `/s` — API and real browser UI (viewer button, single selection, multi-select ZIP) with exact PNG/JPEG/HEIC bytes |
-| `web/e2e/share-download-hotlink.spec.ts` | Downloads with **hotlink protection enabled** — proves direct navigation is 403 and the app's fetch+blob viewer/selection/ZIP downloads still work (runs in a dedicated hotlink-on proxy pass) |
+| `web/e2e/share-download-hotlink.spec.ts` | Downloads with **hotlink protection enabled** — proves direct navigation is 403 and the app's native viewer/selection/ZIP downloads still work (runs in a dedicated hotlink-on proxy pass) |
 | `web/e2e/share-asset-info.spec.ts` | Lazy asset-details endpoint (Immich v3): sanitized EXIF via API + viewer info sheet in the browser |
 | `web/e2e/share-i18n.spec.ts` | Locale auto-detection (Spanish vs English browser) for the share UI + homepage language selector with persistence |
 | `web/e2e/share-og.spec.ts` | OpenGraph link-unfurl meta + cover image for public shares, no leak for password-protected shares, and `X-Robots-Tag: noindex` on share routes |

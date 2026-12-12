@@ -1,5 +1,6 @@
 import { Archive, Check } from 'lucide-solid';
 import { Component, Show } from 'solid-js';
+import { MAX_ZIP_ASSETS } from '~/api/client';
 import { t } from '~/i18n';
 import type { DownloadStatus } from '~/utils/bulkDownload';
 
@@ -8,20 +9,21 @@ interface DownloadProgressProps {
   progress: number;
   total: number;
   status: DownloadStatus;
+  downloadUrl: string;
   onClose: () => void;
 }
 
 const DownloadProgress: Component<DownloadProgressProps> = (props) => {
   const percentage = () => (props.total > 0 ? Math.round((props.progress / props.total) * 100) : 0);
   const isReady = () => props.status === 'ready';
-  const isFailed = () => props.status === 'failed';
+  const isFailed = () => props.status === 'failed' || props.status === 'too-many';
   const title = () => {
     const messages = t().downloadProgress;
     switch (props.status) {
       case 'ready': return messages.ready;
       case 'failed': return messages.failed;
       case 'packaging': return messages.packaging;
-      case 'transferring': return messages.transferring;
+      case 'too-many': return messages.tooMany(MAX_ZIP_ASSETS);
       default: return messages.preparingFiles;
     }
   };
@@ -32,11 +34,6 @@ const DownloadProgress: Component<DownloadProgressProps> = (props) => {
     }
     if (props.status === 'processing') {
       return t().downloadProgress.preparing(props.progress, props.total);
-    }
-    if (props.status === 'transferring') {
-      if (props.total > 0) return `${percentage()}%`;
-      const receivedMB = (props.progress / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 });
-      return t().downloadProgress.receivedMB(receivedMB);
     }
     if (props.status === 'starting') return t().downloadProgress.starting;
     return '';
@@ -57,10 +54,15 @@ const DownloadProgress: Component<DownloadProgressProps> = (props) => {
           <Show when={subtitle()}>
             <div class="dl-sub">{subtitle()}</div>
           </Show>
-          <Show when={!isFailed() && (props.status !== 'transferring' || props.total > 0)}>
+          <Show when={!isFailed()}>
             <div class="dl-bar">
               <div class="dl-fill" style={{ width: `${isReady() ? 100 : Math.min(100, percentage())}%` }} />
             </div>
+          </Show>
+          <Show when={isReady() && props.downloadUrl}>
+            <a class="dl-retry" href={props.downloadUrl} download="immich-download.zip" rel="noopener">
+              {t().downloadProgress.retry}
+            </a>
           </Show>
           <Show when={isReady() || isFailed()}>
             <button type="button" class="dl-done" onClick={props.onClose}>

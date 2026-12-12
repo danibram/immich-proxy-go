@@ -1,5 +1,27 @@
 # Plan para exponer el proxy Rust con Immich privado
 
+Este documento recoge el plan original. Consulta los [límites actuales](specs/config.md#capacity-and-storage) y el [contrato HTTP](specs/api.md) para configurar la versión actual. Las mediciones locales no determinan la capacidad de la CX23.
+
+## Prueba local sobre la base v1.23.0
+
+El 12 de diciembre de 2026 probé la imagen de Docker con Immich v3.4.2 y limité el proxy a dos CPU y 1 GiB de memoria. Un intermediario local contó peticiones activas y envíos a Immich. Cada visita HTTP pidió los datos del álbum por meses hasta reunir ocho fotos y cargó sus ocho miniaturas con un máximo de cuatro peticiones simultáneas. Medí desde la primera petición hasta recibir la última miniatura, sin contar el renderizado del navegador.
+
+En cada fila ejecuté 20 visitas en grupos de uno o cuatro lectores, con un máximo conjunto de ocho visitas por segundo. Las 100 visitas terminaron sin errores. Las ocho miniaturas sumaban entre 6,5 y 8,8 kB según el álbum.
+
+| Archivos | Lectores | p50 | p95 | Pico de peticiones simultáneas a Immich |
+| --- | --- | --- | --- | --- |
+| 26 | 1 | 35 ms | 52 ms | 4 |
+| 26 | 4 | 59 ms | 73 ms | 16 |
+| 520 | 1 | 24 ms | 60 ms | 4 |
+| 520 | 4 | 41 ms | 46 ms | 16 |
+| 520, preparando un ZIP | 4 | 36 ms | 64 ms | 20 |
+
+El álbum de 26 archivos necesitó 18 llamadas a Immich por visita porque las fotos estaban repartidas en varios meses. El de 520 necesitó 12. Preparar y entregar el ZIP añadió 550 llamadas, incluidas las comprobaciones de permisos y pertenencia al álbum. El ZIP de 891.417 bytes pasó la comprobación de integridad de sus 520 entradas en 3,42 segundos desde que se solicitó. El proceso alcanzó 6.796 KiB de memoria residente y consumió 0,53 segundos de CPU en toda la prueba.
+
+Al encadenar visitas sin pausas en otra ejecución, el proxy rechazó cuatro miniaturas y una consulta de galería con HTTP 503 al agotar el presupuesto de peticiones. El límite se mantuvo en 256 envíos por segundo con una ráfaga inicial de 256. Para ajustar la CX23 quedan por medir la latencia hacia el Immich privado, los tamaños de archivo reales y la concurrencia habitual.
+
+## Contexto del plan original
+
 La configuración de producción ya aísla Immich, según el operador. El trabajo del proyecto empieza en el proceso Rust de la CX23. El objetivo es que cualquier combinación de operaciones públicas respete un techo medible de trabajo hacia Immich, incluso con varios visitantes y enlaces válidos.
 
 ## Plan para la API pública

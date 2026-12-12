@@ -50,7 +50,7 @@ fn range(index: u64, total: u64, length: u64) -> Range {
 }
 
 fn open(dir: &TempDir, ttl: Duration) -> Arc<Spool> {
-    Spool::open(dir.path().into(), 2, 8, 2, 1, ttl).unwrap()
+    Spool::open(dir.path().into(), 2, 8, 2, 1, ttl, DiskQuota::new(16, 0)).unwrap()
 }
 
 #[tokio::test]
@@ -93,7 +93,12 @@ async fn retries_parallel_chunks_and_sealed_files_have_distinct_owners() {
     let middle = spool.begin(key.clone(), range(1, 5, 2), None).unwrap();
     assert!(last.receive(Body::from("e")).await.unwrap().is_none());
     let old_rewrite = begin().unwrap();
-    let sealed = middle.receive(Body::from("cd")).await.unwrap().unwrap();
+    let mut sealed = middle.receive(Body::from("cd")).await.unwrap().unwrap();
+    assert_eq!(begin().err().unwrap().0, StatusCode::CONFLICT);
+    spool.abort(&key);
+    tokio::time::timeout(Duration::from_secs(1), sealed.cancelled())
+        .await
+        .unwrap();
     assert!(
         begin()
             .unwrap()
@@ -107,9 +112,9 @@ async fn retries_parallel_chunks_and_sealed_files_have_distinct_owners() {
         StatusCode::NOT_FOUND
     );
     spool.abort(&key);
-    assert_eq!(fs::read(sealed.chunk(0)).unwrap(), b"ab");
-    assert_eq!(fs::read(sealed.chunk(1)).unwrap(), b"cd");
-    assert_eq!(fs::read(sealed.chunk(2)).unwrap(), b"e");
+    assert_eq!(fs::read(sealed.session.chunk(0)).unwrap(), b"ab");
+    assert_eq!(fs::read(sealed.session.chunk(1)).unwrap(), b"cd");
+    assert_eq!(fs::read(sealed.session.chunk(2)).unwrap(), b"e");
     drop(sealed);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
@@ -137,17 +142,18 @@ async fn checksums_and_disk_sizes_are_checked_before_forwarding() {
             .await
             .unwrap()
             .unwrap();
-        let verdict = forward::verify(&session).await;
+        let verdict = forward::verify(&session.session).await;
         if checksum == MISS {
             assert_eq!(verdict.unwrap_err().0, StatusCode::UNPROCESSABLE_ENTITY);
         } else {
             verdict.unwrap();
         }
-        fs::write(session.chunk(1), []).unwrap();
+        fs::write(session.session.chunk(1), []).unwrap();
         assert_eq!(
-            forward::verify(&session).await.unwrap_err().0,
+            forward::verify(&session.session).await.unwrap_err().0,
             StatusCode::BAD_REQUEST
         );
+        session.finish(StatusCode::BAD_REQUEST);
     }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
@@ -202,7 +208,16 @@ async fn expiry_and_abort_release_slots_and_scopes() {
 #[tokio::test]
 async fn sealed_session_counts_against_disk_budget_until_forward_finishes() {
     let dir = tempdir().unwrap();
-    let spool = Spool::open(dir.path().into(), 2, 2, 1, 1, Duration::from_secs(60)).unwrap();
+    let spool = Spool::open(
+        dir.path().into(),
+        2,
+        2,
+        1,
+        1,
+        Duration::from_secs(60),
+        DiskQuota::new(16, 0),
+    )
+    .unwrap();
     let make = || {
         spool.begin(
             session_key(&credentials("s"), "upload-id"),
@@ -216,7 +231,7 @@ async fn sealed_session_counts_against_disk_budget_until_forward_finishes() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(make().err().unwrap().0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(make().err().unwrap().0, StatusCode::CONFLICT);
     drop(sealed);
     drop(make().unwrap());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
@@ -232,7 +247,17 @@ fn startup_preserves_foreign_directories_and_clears_previous_uploads() {
     fs::write(stale.join("0.chunk"), b"abcd").unwrap();
     let foreign = root.path().join("photos");
     fs::create_dir(&foreign).unwrap();
-    let open = || Spool::open(root.path().into(), 2, 8, 1, 1, Duration::from_secs(60));
+    let open = || {
+        Spool::open(
+            root.path().into(),
+            2,
+            8,
+            1,
+            1,
+            Duration::from_secs(60),
+            DiskQuota::new(16, 0),
+        )
+    };
     assert!(open().is_err());
     assert!(foreign.is_dir() && stale.is_dir());
     fs::remove_dir(foreign).unwrap();
@@ -276,6 +301,7 @@ struct Immich {
     uploads: Mutex<Vec<(HeaderMap, Bytes)>>,
     album_adds: Mutex<Vec<Value>>,
     version_three: bool,
+    probing: tokio::sync::Notify,
 }
 
 async fn link(headers: HeaderMap) -> Json<Value> {
@@ -318,13 +344,23 @@ async fn fixture(version_three: bool) -> (App, Arc<Immich>, TempDir) {
         .route("/api/shared-links/me", get(link))
         .route(
             "/api/shared-links/login",
-            post(|State(m): State<Arc<Immich>>| async move {
-                if m.version_three {
-                    StatusCode::UNAUTHORIZED
-                } else {
-                    StatusCode::NOT_FOUND
-                }
-            }),
+            post(
+                |State(m): State<Arc<Immich>>, headers: HeaderMap| async move {
+                    match header(&headers, "x-immich-share-key") {
+                        "probe-fail" => return StatusCode::SERVICE_UNAVAILABLE,
+                        "probe-blocked" => {
+                            m.probing.notify_one();
+                            std::future::pending::<()>().await;
+                        }
+                        _ => (),
+                    }
+                    if m.version_three {
+                        StatusCode::UNAUTHORIZED
+                    } else {
+                        StatusCode::NOT_FOUND
+                    }
+                },
+            ),
         )
         .route(
             "/api/albums/fixture-album/assets",
@@ -354,6 +390,16 @@ fn request(data: impl Into<Body>) -> Request {
 }
 
 #[tokio::test]
+async fn rejects_large_declared_upload_before_contacting_immich() {
+    let (app, mock, _dir) = fixture(true).await;
+    let mut req = request(Body::empty());
+    req.headers_mut().insert("content-length", (MIB + 1).into());
+    let res = direct(app, credentials("probe-fail"), req).await;
+    assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert!(mock.uploads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn direct_relays_bytes_without_a_client_checksum_and_only_adds_v2_album_assets() {
     for version_three in [true, false] {
         let (app, mock, _dir) = fixture(version_three).await;
@@ -364,7 +410,7 @@ async fn direct_relays_bytes_without_a_client_checksum_and_only_adds_v2_album_as
             .insert("x-immich-checksum", MATCH.parse().unwrap());
         let res = direct(app.clone(), credentials("public"), req).await;
         assert_eq!(res.status(), StatusCode::CREATED);
-        assert_eq!(res.headers()["x-fixture"], "yes");
+        assert!(!res.headers().contains_key("x-fixture"));
         assert_eq!(mock.uploads.lock().unwrap()[0].1.as_ref(), b"abc");
         assert!(
             !mock.uploads.lock().unwrap()[0]
@@ -572,7 +618,16 @@ async fn disabled_spool_returns_404_before_link_resolution() {
 #[tokio::test]
 async fn retry_accepts_identical_bytes_with_no_room_for_another_chunk() {
     let dir = tempdir().unwrap();
-    let spool = Spool::open(dir.path().into(), 2, 3, 1, 1, Duration::from_secs(60)).unwrap();
+    let spool = Spool::open(
+        dir.path().into(),
+        2,
+        3,
+        1,
+        1,
+        Duration::from_secs(60),
+        DiskQuota::new(16, 0),
+    )
+    .unwrap();
     let key = session_key(&credentials("s"), "upload-id");
     let begin = || {
         spool.begin(
@@ -607,7 +662,7 @@ async fn retry_accepts_identical_bytes_with_no_room_for_another_chunk() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(fs::read(sealed.chunk(0)).unwrap(), b"ab");
+    assert_eq!(fs::read(sealed.session.chunk(0)).unwrap(), b"ab");
 }
 
 #[tokio::test]
@@ -631,9 +686,94 @@ async fn complete_relays_duplicate_and_error_responses_and_cleans_the_spool() {
                 json!({"status":"duplicate"})
             );
         } else {
-            assert_eq!(&body[..], b"try later");
+            assert_eq!(&body[..], b"Failed to upload asset\n");
         }
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
     assert!(mock.album_adds.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn failed_forward_retains_the_original_session_and_disk_charge_until_retry_or_abort() {
+    let dir = tempdir().unwrap();
+    let quota = DiskQuota::new(5, 0);
+    let spool = Spool::open(
+        dir.path().into(),
+        2,
+        4,
+        2,
+        2,
+        Duration::from_secs(60),
+        quota.clone(),
+    )
+    .unwrap();
+    let key = session_key(&credentials("album"), "upload-id");
+    let retry = || spool.begin(key.clone(), range(1, 3, 1), None);
+    let competing_zip = quota.limited(4).reserve(dir.path(), 2).unwrap();
+    spool
+        .begin(
+            key.clone(),
+            range(0, 3, 2),
+            Some(start(first("photo.png", "", 3))),
+        )
+        .unwrap()
+        .receive(Body::from("ab"))
+        .await
+        .unwrap();
+    let send = retry()
+        .unwrap()
+        .receive(Body::from("c"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry().err().unwrap().0, StatusCode::CONFLICT);
+    send.finish(StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(quota.used(), 5);
+    assert!(quota.reserve(dir.path(), 1).is_err());
+    let again = retry()
+        .unwrap()
+        .receive(Body::from("c"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fs::read(again.session.chunk(0)).unwrap(), b"ab");
+    drop(again);
+    assert_eq!(quota.used(), 5);
+    drop(competing_zip);
+    assert_eq!(quota.used(), 3);
+    spool.abort(&key);
+    assert_eq!(quota.used(), 0);
+    assert!(retry().is_err());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn album_capability_failure_and_abort_stop_the_forward_before_uploading() {
+    let (app, mock, dir) = fixture(true).await;
+    let mut req = request("abc");
+    req.headers_mut()
+        .insert("content-type", "image/png".parse().unwrap());
+    assert_eq!(
+        direct(app.clone(), credentials("probe-fail"), req)
+            .await
+            .status(),
+        502
+    );
+    let send = tokio::spawn(chunk(
+        app.clone(),
+        credentials("probe-blocked"),
+        chunk_request("abc", "bytes 0-2/3", MATCH),
+    ));
+    tokio::time::timeout(Duration::from_secs(2), mock.probing.notified())
+        .await
+        .unwrap();
+    let result = abort(app, credentials("probe-blocked"), request(""), "upload-id").await;
+    assert_eq!(result.status(), 204);
+    let response = tokio::time::timeout(Duration::from_secs(2), send)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    assert!(mock.uploads.lock().unwrap().is_empty());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }

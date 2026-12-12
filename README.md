@@ -88,8 +88,10 @@ services:
       - PUBLIC_BASE_URL=https://photos.example.com
       - IPP_SECURITY_ALLOWED_ORIGINS=https://photos.example.com
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
 ```
+
+Compose publishes port 3000 on loopback. Put the TLS reverse proxy on the same host or connect both containers to a private network. Keep Immich private. Enable `trust_proxy_headers` only after configuring the edge to replace client IP headers. Review [deployment](docs/specs/deployment.md) and [capacity and storage](docs/specs/config.md#capacity-and-storage) before opening the site to visitors.
 
 ### Build from source
 
@@ -123,6 +125,12 @@ options:
 
 security:
   rate_limit: 1000             # Requests per minute per IP
+  thumbnail_rate_limit: 1800
+  upstream_requests_per_second: 256
+  max_concurrent_upstream_requests: 64
+  max_temp_size: 8192
+  max_zip_size: 2048
+  min_free_space: 1024
   password_rate_limit: 5       # Password attempts per minute
   max_upload_size: 100         # Max size in MB for a single-request upload
   chunked_upload_enabled: true # Split larger files into chunks (see docs/specs/config.md)

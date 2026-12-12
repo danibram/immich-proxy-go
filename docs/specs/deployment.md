@@ -24,7 +24,7 @@ services:
       - PUBLIC_BASE_URL=https://photos.example.com
       - IPP_SECURITY_ALLOWED_ORIGINS=https://photos.example.com
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/healthcheck"]
       interval: 30s
@@ -39,6 +39,16 @@ Run from the repository root. Docker builds the web assets and the Rust binary, 
 ```sh
 docker build -t immich-public-proxy .
 ```
+
+## Public access and resource limits
+
+The repository Compose file publishes port 3000 on host loopback and limits the container to 2 CPUs, 1 GiB of memory and 256 tasks. A host proxy can use `127.0.0.1:3000`. The examples below use service names on a shared private Docker network.
+
+Keep `security.trust_proxy_headers` off for direct clients. Behind a trusted edge, prevent direct access and replace incoming `X-Forwarded-For` and `X-Real-IP` with the verified client address. Then enable `IPP_SECURITY_TRUST_PROXY_HEADERS=true`. The proxy accepts one IP in `X-Forwarded-For`, falls back to `X-Real-IP` when absent and uses the socket peer for invalid or repeated values. If the edge sees a CDN address, establish the client address there first. Avoid logging share paths, query strings and cookies at the edge.
+
+Each upload request has 15 minutes to produce a response, with a 30-second idle timeout on incoming data. Other handlers have 60 seconds to produce a response. Streaming responses can run longer while writes make progress within 60 seconds. Match edge timeouts and body limits to the configured direct and chunk sizes.
+
+Give each process a private, disk-backed temporary directory. Set `TMPDIR` before starting the process and keep the upload spool exclusive to that instance. After a forced stop, discard the previous temporary volume or clean up abandoned ZIPs before restarting. The proxy only recovers space from recognized spool sessions at startup. See [capacity and storage](config.md#capacity-and-storage).
 
 ## Reverse Proxy Configuration
 
@@ -81,7 +91,9 @@ server {
         proxy_pass http://immich-public-proxy:3000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_read_timeout 910s;
+        client_max_body_size 100m;
         proxy_set_header X-Forwarded-Proto $scheme;
 
         # For video streaming
@@ -121,7 +133,8 @@ curl http://localhost:3000/healthcheck
 - Request rate per endpoint
 - Error rate (4xx, 5xx)
 - Response latency
-- Rate limit hits (429 responses)
+- Per-IP, upload and ZIP limits (429 responses)
+- Upstream capacity (503 responses), disk space and failed ZIP jobs
 - Memory usage
 
 ### Logging

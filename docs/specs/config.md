@@ -26,7 +26,13 @@ options:
   protected_media_cache_ttl: 0   # protected-share thumbnails: browser-only cache when > 0
 
 security:
-  rate_limit: 100
+  rate_limit: 1000
+  thumbnail_rate_limit: 1800
+  upstream_requests_per_second: 256
+  max_concurrent_upstream_requests: 64
+  max_temp_size: 8192
+  max_zip_size: 2048
+  min_free_space: 1024
   password_rate_limit: 5
   max_upload_size: 100
   chunked_upload_enabled: true
@@ -82,19 +88,25 @@ This allows administrators to globally disable downloads at the proxy level, whi
 This means proxy config can globally hide metadata, but cannot force metadata to be shown for a share where Immich has `showMetadata: false`.
 
 **Note**: Upload permission is controlled by Immich shared-link settings (`allowUpload`).  
-Proxy config does not include a global `allow_upload` switch; `security.max_upload_size` only caps upload size.
+Proxy config does not include a global `allow_upload` switch; `security.max_upload_size` caps the entire direct request, including multipart headers. Chunked files use `security.max_chunked_upload_size`.
 
 ### Security
 
 | Option | Type | Default | Env Var | Description |
 |--------|------|---------|---------|-------------|
-| `security.rate_limit` | int | `1000` | `IPP_SECURITY_RATE_LIMIT` | Requests per minute per IP |
+| `security.rate_limit` | int | `1000` | `IPP_SECURITY_RATE_LIMIT` | General share requests per IP per minute |
+| `security.thumbnail_rate_limit` | int | `1800` | `IPP_SECURITY_THUMBNAIL_RATE_LIMIT` | Separate per-IP minute window for all thumbnail sizes |
+| `security.upstream_requests_per_second` | int | `256` | `IPP_SECURITY_UPSTREAM_REQUESTS_PER_SECOND` | Sustained rate per process, with a burst of one second. Minimum 2 |
+| `security.max_concurrent_upstream_requests` | int | `64` | `IPP_SECURITY_MAX_CONCURRENT_UPSTREAM_REQUESTS` | Active upstream requests per process, including response streams. Range 2 to 65536 |
+| `security.max_temp_size` | int | `8192` | `IPP_SECURITY_MAX_TEMP_SIZE` | Shared MiB for upload chunks, staged downloads and retained ZIPs |
+| `security.max_zip_size` | int | `2048` | `IPP_SECURITY_MAX_ZIP_SIZE` | MiB per archive, including ZIP headers. The same cap applies to its staged files |
+| `security.min_free_space` | int | `1024` | `IPP_SECURITY_MIN_FREE_SPACE` | MiB to leave free on the destination filesystem. Set to 0 to disable this check |
 | `security.password_rate_limit` | int | `5` | `IPP_SECURITY_PASSWORD_RATE_LIMIT` | Password attempts per minute per IP |
-| `security.max_upload_size` | int | `100` | `IPP_SECURITY_MAX_UPLOAD_SIZE` | Max upload size in MB |
+| `security.max_upload_size` | int | `100` | `IPP_SECURITY_MAX_UPLOAD_SIZE` | Max direct request size in MiB |
 | `security.allowed_origins` | []string | `[]` | `IPP_SECURITY_ALLOWED_ORIGINS` | CORS allowed origins |
 | `security.enable_hsts` | bool | `false` | `IPP_SECURITY_ENABLE_HSTS` | Enable HSTS header |
 | `security.hotlink_protection` | bool | `false` | `IPP_SECURITY_HOTLINK_PROTECTION` | Block direct API access (must come from web app) |
-| `security.trust_proxy_headers` | bool | `false` | `IPP_SECURITY_TRUST_PROXY_HEADERS` | Trust X-Forwarded-* headers (only behind trusted reverse proxy) |
+| `security.trust_proxy_headers` | bool | `false` | `IPP_SECURITY_TRUST_PROXY_HEADERS` | Accept a single client IP from a trusted reverse proxy. See [deployment](deployment.md) |
 | `security.force_secure_cookies` | bool | `false` | `IPP_SECURITY_FORCE_SECURE_COOKIES` | Always mark auth cookies as `Secure` |
 | `security.max_concurrent_download_jobs` | int | `5` | `IPP_SECURITY_MAX_CONCURRENT_DOWNLOAD_JOBS` | Max concurrent ZIP preparations, including those reading the album (`0` disables cap) |
 | `security.chunked_upload_enabled` | bool | `true` | `IPP_SECURITY_CHUNKED_UPLOAD_ENABLED` | Accept chunked uploads (see below) |
@@ -104,6 +116,14 @@ Proxy config does not include a global `allow_upload` switch; `security.max_uplo
 | `security.max_upload_sessions` | int | `20` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS` | Live chunked sessions across all shares |
 | `security.max_upload_sessions_per_share` | int | `0` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS_PER_SHARE` | Live chunked sessions for one share (`0` derives a fair fraction of the instance cap) |
 | `security.upload_session_ttl` | duration | `2h` | `IPP_SECURITY_UPLOAD_SESSION_TTL` | Idle lifetime of a chunked session before its chunks are deleted |
+
+### Capacity and storage
+
+Each of the three per-IP counters tracks up to 65,536 active addresses for 60 seconds. A full table refuses new addresses until entries expire. The proxy responds with `429` before calling Immich.
+
+Every upstream send counts, including login, redirects, month reads and explicit retries. The proxy follows redirects only for reads. Point `immich.url` directly at the API server. Uploads, original downloads and ZIP work together can use at most half the rate and half the active requests. They can wait up to two seconds for rate capacity once admitted. Interactive requests and requests without a free slot fail immediately at capacity. The proxy reports local saturation as `503` with `Retry-After: 1`. A ZIP that has already started reports failure through its job status.
+
+The disk budget charges each staged file and the ZIP separately. Allow room for both copies while assembling an archive. Retained ZIPs count until the last open response closes. The free-space check also accounts for pending writes. Filesystem overhead and other processes can still consume space. Give each replica separate temporary storage and size the combined budgets for the host.
 
 ### Chunked uploads
 
@@ -115,11 +135,10 @@ each piece of the file (`upload_chunk_size`) to one endpoint tagged with a
 ordinary upload on the piece that completes it. Endpoints and flow:
 `docs/specs/api.md`.
 
-Worst-case spool disk use is `max_upload_sessions × max_chunked_upload_size`
-(40 GB with the defaults). The proxy holds committed chunk bytes against that
-budget and rejects a chunk that would exceed it. Lower either value on a small
-disk; `max_chunked_upload_size` is itself capped at 16384 MB so the worst case
-stays bounded. `max_upload_sessions_per_share` keeps one share from claiming
+The spool can use at most the smaller of `max_temp_size` and
+`max_upload_sessions × max_chunked_upload_size`. With the defaults, chunks
+share 8 GiB with downloads. The per-file limit cannot exceed 16384 MiB.
+`max_upload_sessions_per_share` keeps one share from claiming
 the whole pool. The proxy advertises the active limits to the SPA as
 `ipp-upload-*` meta tags from the resolved spool state, not the config flag:
 if the spool cannot open it advertises `ipp-upload-chunked-max: 0` and the
@@ -194,9 +213,9 @@ Optional product analytics and feature flags. Disabled by default. All settings 
 | `analytics.posthog.disable_session_recording` | bool | `true` | Disable session replay |
 | `analytics.posthog.autocapture` | bool | `false` | Enable PostHog autocapture |
 
-PostHog initializes only when `enabled` is true **and** `api_key` is non-empty. The proxy injects `ipp-posthog-enabled=true` only in that case. No extra HTTP endpoints. When active, CSP allows the API and assets hosts (cloud: `eu.i.posthog.com` / `eu-assets.i.posthog.com`) and adds `'unsafe-inline'` to `script-src` for the PostHog SDK.
+The browser loads the PostHog SDK only when `enabled` is true and `api_key` has a value. The content security policy allows the configured analytics hosts and keeps inline scripts blocked.
 
-Events are aggregated only (no share keys, filenames, or album titles).
+On shared galleries, the app disables session recording and autocapture even if the configuration enables them. It sends route templates such as `/share/:key`, filters event properties to SDK identifiers and selected application fields, and drops referrers and campaign parameters. Leave analytics disabled to prevent connections to PostHog.
 
 **Feature flags** (examples in PostHog): `upload-ui` hides the upload button when off.
 

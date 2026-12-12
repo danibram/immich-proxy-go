@@ -31,30 +31,9 @@ describe('ApiClient', () => {
     expect(mockFetch.mock.calls[1][0]).toBe('/share/old/api/download/jobs/job');
   });
 
-  it('reports ZIP bytes while the response is still open', async () => {
-    let finishDownload = () => {};
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(Uint8Array.of(1, 2));
-        finishDownload = () => {
-          controller.enqueue(Uint8Array.of(3, 4));
-          controller.close();
-        };
-      },
-    });
-    mockFetch.mockResolvedValueOnce(new Response(body, {
-      headers: { 'Content-Length': '4', 'Content-Type': 'application/zip' },
-    }));
-    const onProgress = vi.fn();
-    const download = api.fetchDownload('/album.zip', onProgress);
-    try {
-      await vi.waitFor(() => expect(onProgress).toHaveBeenCalledWith(2, 4), { timeout: 250 });
-    } finally {
-      finishDownload();
-      await download;
-    }
-    expect(onProgress).toHaveBeenLastCalledWith(4, 4);
-    expect((await download).blob.size).toBe(4);
+  it('rejects selections over the ZIP limit before creating a job', async () => {
+    await expect(api.downloadAsZip(Array(10_001).fill('id'))).rejects.toMatchObject({ status: 400 });
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   describe('checkShareAccess', () => {

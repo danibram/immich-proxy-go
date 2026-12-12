@@ -154,13 +154,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(503, {})
             return self.send(200, link_details(f, value, share))
         if path == f"/api/albums/{ALBUM}" and self.command == "GET":
+            if share == "album-error":
+                return self.send(503, {})
             return self.send(200, album(f.version))
         if path == f"/api/albums/{ALBUM}/assets" and self.command == "PUT":
             if json.loads(self.body()) != {"ids": [IMAGE]}:
                 raise ValueError("Unexpected album addition")
+            if share == "attach-error":
+                return self.send(503, {})
             return self.send(200, [])
         if path.startswith("/api/timeline/") and q.get("albumId") == ALBUM and f.version == 3:
-            if share == "paged":
+            if share in ("paged", "short-zip"):
                 months = {"2024-02-01": VIDEO, "2024-01-01": IMAGE, "2023-12-01": TRASH}
                 if path.endswith("/buckets"):
                     return self.send(200, [{"timeBucket": m, "count": 1} for m in reversed(months)])
@@ -197,6 +201,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Chunked forward lost file metadata")
                     if fields["deviceId"].get_payload() != "web":
                         raise ValueError("Chunked forward lost device metadata")
+            if share == "transient-upload" and count == 1:
+                return self.send(503, {})
             if data == DUPLICATE_BYTES:
                 return self.send(200, {"id": IMAGE, "status": "duplicate"})
             f.uploads.append((value, data, checksum))

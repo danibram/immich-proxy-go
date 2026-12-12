@@ -9,8 +9,8 @@ import {
   unregisterPage,
   unregisterShareContext,
 } from '~/analytics';
-import { api, ApiError, openShareApi, PasswordRequiredError } from '~/api/client';
-import type { Asset, SharedLink } from '~/api/types';
+import { api, ApiError, MAX_ZIP_ASSETS, openShareApi, PasswordRequiredError } from '~/api/client';
+import type { Asset } from '~/api/types';
 import { t } from '~/i18n';
 import AssetTimeline from '~/components/AssetTimeline';
 import AssetViewer from '~/components/AssetViewer';
@@ -22,6 +22,7 @@ import { useDemoShare, useShareCapture } from '~/demo/context';
 import { watchShareAccess } from '~/api/watchShareAccess';
 import { useMatchMedia } from '~/hooks/useMatchMedia';
 import {
+  appendGalleryMonth,
   assets,
   closeViewer,
   error,
@@ -50,21 +51,6 @@ import {
 import { formatAlbumDateRange } from '~/utils/dateUtils';
 import { assetIdFromHash } from '~/utils/viewerDeepLink';
 
-function appendGalleryMonth(link: SharedLink, assets: Asset[]): SharedLink {
-  if (!link.album || !link.remainingMonths?.length) return link;
-  const known = new Set(link.album.assets.map(asset => asset.id));
-  const added = assets.filter(asset => {
-    if (known.has(asset.id)) return false;
-    known.add(asset.id);
-    return true;
-  });
-  return {
-    ...link,
-    remainingMonths: link.remainingMonths.slice(1),
-    album: { ...link.album, assets: [...link.album.assets, ...added] },
-  };
-}
-
 export default function SharePage() {
   const params = useParams();
   return <ShareExperience shareKey={params.key} />;
@@ -86,6 +72,7 @@ export function ShareExperience(props: { shareKey?: string }) {
   const [monthFailed, setMonthFailed] = createSignal(false);
   const [selectingAll, setSelectingAll] = createSignal(false);
   const remainingMonths = () => sharedLink()?.remainingMonths ?? [];
+  let loadedAssetIds = new Set<string>();
   let monthRequest: { load: AbortController; result: Promise<boolean> } | undefined;
 
   let activeLoad: AbortController | undefined;
@@ -155,6 +142,7 @@ export function ShareExperience(props: { shareKey?: string }) {
   function endShare(load: AbortController, needsPassword: boolean) {
     if (load !== activeLoad || load.signal.aborted) return;
     load.abort();
+    loadedAssetIds.clear();
     batch(() => {
       setLoadedSharedLink(null);
       clearFileDrag();
@@ -174,18 +162,19 @@ export function ShareExperience(props: { shareKey?: string }) {
     if (monthRequest?.load === load) return monthRequest.result;
     setMonthFailed(false);
     setLoadingMonth(true);
+    const ids = loadedAssetIds;
     const result = api.getGalleryMonth(month, load.signal).then(page => {
-      if (load.signal.aborted) return false;
+      if (load.signal.aborted || ids !== loadedAssetIds) return false;
       if (page.linkId !== link.id || page.albumId !== link.album?.id) {
         endShare(load, false);
         return false;
       }
       const current = sharedLink();
       if (!current?.album || current.id !== link.id || current.remainingMonths?.[0] !== month) return false;
-      setSharedLink(appendGalleryMonth(current, page.assets));
+      setSharedLink(appendGalleryMonth(current, page.assets, ids));
       return true;
     }).catch((err: unknown) => {
-      if (!load.signal.aborted) {
+      if (!load.signal.aborted && ids === loadedAssetIds) {
         if (err instanceof PasswordRequiredError || (err instanceof ApiError && [401, 403, 404, 410].includes(err.status))) {
           endShare(load, err instanceof PasswordRequiredError || (err instanceof ApiError && err.status === 401));
         } else {
@@ -233,6 +222,7 @@ export function ShareExperience(props: { shareKey?: string }) {
       endShare(load, false);
       return;
     }
+    const refreshedIds = new Set<string>();
     if (cutoff) {
       for (let month = refreshed.remainingMonths?.[0]; month && month > cutoff; month = refreshed.remainingMonths?.[0]) {
         const page = await api.getGalleryMonth(month, load.signal);
@@ -241,15 +231,23 @@ export function ShareExperience(props: { shareKey?: string }) {
           endShare(load, false);
           return;
         }
-        refreshed = appendGalleryMonth(refreshed, page.assets);
+        refreshed = appendGalleryMonth(refreshed, page.assets, refreshedIds);
       }
     }
-    if (!load.signal.aborted) setSharedLink(refreshed);
+    if (!load.signal.aborted) {
+      loadedAssetIds = refreshedIds;
+      setMonthFailed(false);
+      setSharedLink(refreshed);
+    }
   }
 
   async function selectWholeAlbum() {
     const load = activeLoad;
     if (!load || selectingAll()) return;
+    if (shareCapabilities().assetCount > MAX_ZIP_ASSETS) {
+      setDownloadState({ ...emptyDownloadState(), isOpen: true, status: 'too-many' });
+      return;
+    }
     setSelectingAll(true);
     try {
       while (remainingMonths().length && !load.signal.aborted && isSelectionMode()) {
@@ -267,10 +265,12 @@ export function ShareExperience(props: { shareKey?: string }) {
     activeLoad?.abort();
     const controller = new AbortController();
     activeLoad = controller;
+    loadedAssetIds = new Set<string>();
     monthRequest = undefined;
     setLoadingMonth(false);
     setMonthFailed(false);
     setSelectingAll(false);
+    setDownloadState(emptyDownloadState());
     clearFileDrag();
     if (!demo && key) {
       const shareType = window.location.pathname.startsWith('/s/') ? 's' : 'share';
@@ -350,7 +350,7 @@ export function ShareExperience(props: { shareKey?: string }) {
     const load = activeLoad;
     void downloadAssets(assetList, source, state => {
       if (load && !load.signal.aborted) setDownloadState(state);
-    }, { media: demo, track });
+    }, { media: demo, track, signal: load?.signal });
   }
 
   return (
@@ -466,6 +466,7 @@ export function ShareExperience(props: { shareKey?: string }) {
             progress={downloadState().progress}
             total={downloadState().total}
             status={downloadState().status}
+            downloadUrl={downloadState().downloadUrl}
             onClose={() => setDownloadState(emptyDownloadState())}
           />
 

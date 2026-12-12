@@ -30,6 +30,7 @@ test.describe('Downloads under hotlink protection', () => {
     const viewerDl = await expectDownload(() =>
       page.locator('[data-testid="asset-viewer"] [aria-label="Download"]').click()
     );
+    expect(viewerDl.url()).toMatch(/\/original$/);
     expect((await (await import('node:fs/promises')).stat(await viewerDl.path())).size).toBeGreaterThan(26);
     await page.keyboard.press('Escape');
 
@@ -40,7 +41,11 @@ test.describe('Downloads under hotlink protection', () => {
 
     await page.locator('[data-testid="gallery-item"]').nth(1).click();
     const zipDl = await expectDownload(() => page.getByRole('button', { name: 'Download (2)' }).click());
+    expect(zipDl.url()).toMatch(/\/download\/jobs\/[^/]+\/file$/);
     expect(zipDl.suggestedFilename().toLowerCase()).toContain('.zip');
     expect((await (await import('node:fs/promises')).stat(await zipDl.path())).size).toBeGreaterThan(26);
+    const retry = await expectDownload(() => page.getByRole('link', { name: 'Download ZIP again' }).click());
+    expect(retry.url()).toBe(zipDl.url());
+    expect(await retry.failure()).toBeNull();
   });
 });

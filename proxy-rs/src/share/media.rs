@@ -100,7 +100,7 @@ pub async fn thumbnail(app: App, c: Credentials, req: Request, id: &str, ext: &s
             let cache = (!fullsize).then(|| thumbnail_cache(&app, &c)).flatten();
             passthrough(resp, cache)
         }
-        Err(_) => error(500, "Failed to get thumbnail"),
+        Err(err) => err.response(),
     }
 }
 
@@ -151,7 +151,7 @@ pub async fn raw(app: App, c: Credentials, _req: Request) -> Response {
                 };
                 passthrough(resp, cache)
             }
-            Err(_) => error(500, "Failed to get image"),
+            Err(err) => err.response(),
         }
     }
 }
@@ -171,7 +171,7 @@ pub async fn video(app: App, c: Credentials, req: Request, id: &str) -> Response
         .await
     {
         Ok(resp) => passthrough(resp, None),
-        Err(_) => error(500, "Failed to get video"),
+        Err(err) => err.response(),
     }
 }
 
@@ -347,6 +347,10 @@ fn original_disposition(header: &str) -> String {
 }
 
 pub async fn original(app: App, c: Credentials, _req: Request, id: &str) -> Response {
+    crate::immich::background(download_original(app, c, id)).await
+}
+
+async fn download_original(app: App, c: Credentials, id: &str) -> Response {
     if !valid_uuid(id) {
         return error(400, "Invalid asset ID format");
     }
@@ -369,8 +373,9 @@ pub async fn original(app: App, c: Credentials, _req: Request, id: &str) -> Resp
         _ => Media::Original,
     };
     let response = app.upstream.media(creds, id, media).await;
-    let Ok(mut response) = response else {
-        return error(500, "Failed to get original file");
+    let mut response = match response {
+        Ok(response) => response,
+        Err(err) => return err.response(),
     };
     let disposition = if let Some(asset) = converted {
         let mime = response

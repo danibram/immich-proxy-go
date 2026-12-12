@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.24.0] - 2026-12-12
+
+### Security
+
+- The proxy limits requests to Immich across all shares. By default, each instance allows 256 requests per second and 64 active requests. Uploads, original downloads and ZIP jobs share up to half of each limit so visitors can still browse.
+- Thumbnails have a separate limit of 1,800 requests per IP per minute. Per-IP limits return HTTP 429. When the instance runs out of capacity, it returns HTTP 503 with `Retry-After`.
+- Shared galleries disable PostHog session recording and autocapture. Analytics events use route templates and omit share keys, slugs, filenames and album titles.
+
+### Performance
+
+- The gallery keeps visible thumbnails mounted while loading older months. The browser downloads originals and ZIPs directly without buffering entire files in the web app.
+- ZIP preparation and delivery stop reading album pages once the proxy has verified every selected asset. The proxy rejects duplicate IDs.
+- The web app skips checksums for direct uploads and loads the PostHog SDK only when analytics is enabled.
+
+### Fixed
+
+- Active video streams and downloads can continue past one minute. Upload requests have up to 15 minutes to complete while data keeps flowing.
+- Multi-chunk uploads can retry the last chunk after transient forwarding errors. Immich v2 uploads report HTTP 409 when the file reached Immich but the proxy could not confirm album membership.
+- Failed album reads now return an error instead of showing an empty gallery.
+
+### Upgrading
+
+- The repository Compose file binds port 3000 to `127.0.0.1`. Use a host reverse proxy or a shared private Docker network. When `trust_proxy_headers` is enabled, configure the edge to replace incoming client IP headers with a single verified address.
+- Allow space for both staged files and completed ZIPs. The defaults are 8 GiB of shared temporary storage, 2 GiB per ZIP and 1 GiB of free space. The proxy retains up to 128 jobs and removes completed jobs after ten minutes.
+- The strict and read-only profiles disable chunked uploads and cap direct requests at 25 MiB. Disable uploads on the Immich link for read-only access.
+- Point `immich.url` directly at the Immich API. Only read requests follow redirects. See the [configuration guide](https://github.com/danibram/immich-proxy-go/blob/v1.24.0/docs/specs/config.md#capacity-and-storage) for tuning options.
+
 ## [1.23.0] - 2026-12-07
 
 ### Security

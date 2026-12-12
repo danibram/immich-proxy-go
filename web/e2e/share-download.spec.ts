@@ -3,9 +3,7 @@ import {
   expect,
   test,
   type APIRequestContext,
-  type Download,
   type Page,
-  type Response,
 } from '@playwright/test';
 import {
   downloadAssetsAsZipThroughShare,
@@ -113,63 +111,17 @@ async function selectTiles(page: Page, tiles: Awaited<ReturnType<typeof galleryT
   }
 }
 
-async function captureWindowOpenBytes(
+async function captureDownloadBytes(
   page: Page,
   urlPattern: RegExp,
   trigger: () => Promise<void>
 ): Promise<Buffer> {
-  const context = page.context();
-  const cleanups: Array<() => void> = [];
-
-  const bytesPromise = new Promise<Buffer>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`window.open produced neither a download nor a response for ${urlPattern}`)),
-      60_000
-    );
-    cleanups.push(() => clearTimeout(timer));
-
-    const finish = (bytes: Buffer) => {
-      clearTimeout(timer);
-      resolve(bytes);
-    };
-    const onDownload = (download: Download) => {
-      download
-        .path()
-        .then((filePath) => readFile(filePath))
-        .then(finish)
-        .catch((error) => {
-          clearTimeout(timer);
-          reject(error instanceof Error ? error : new Error(String(error)));
-        });
-    };
-    const onResponse = (response: Response) => {
-      if (!urlPattern.test(response.url())) return;
-      response
-        .body()
-        .then(finish)
-        .catch(() => undefined);
-    };
-    const onPage = (opened: Page) => {
-      opened.on('download', onDownload);
-      opened.on('response', onResponse);
-    };
-
-    page.on('download', onDownload);
-    page.on('response', onResponse);
-    context.on('page', onPage);
-    cleanups.push(() => {
-      page.off('download', onDownload);
-      page.off('response', onResponse);
-      context.off('page', onPage);
-    });
-  });
-
-  try {
-    await trigger();
-    return await bytesPromise;
-  } finally {
-    for (const cleanup of cleanups) cleanup();
-  }
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 60_000 }),
+    trigger(),
+  ]);
+  expect(download.url()).toMatch(urlPattern);
+  return readFile(await download.path());
 }
 
 test.describe('Shared album downloads', () => {
@@ -232,6 +184,7 @@ test.describe('Shared album downloads', () => {
         await page.locator('[data-testid="asset-viewer"] [aria-label="Download"]').click();
         const download = await downloadPromise;
 
+        expect(new URL(download.url()).pathname).toBe(shareApiPath(route, `/assets/${uploaded.id}/original`));
         expect(download.suggestedFilename().toLowerCase()).toMatch(/\.jpe?g$/);
         const saved = await readFile(await download.path());
         expectExactBytes(saved, uploaded.buffer, 'viewer download');
@@ -247,7 +200,7 @@ test.describe('Shared album downloads', () => {
         const tile = await galleryTileFor(page, uploaded.id);
         await selectTiles(page, [tile]);
 
-        const bytes = await captureWindowOpenBytes(page, /\/assets\/[0-9a-f-]+\/original/, () =>
+        const bytes = await captureDownloadBytes(page, /\/assets\/[0-9a-f-]+\/original/, () =>
           page.getByRole('button', { name: 'Download (1)' }).click()
         );
         expectExactBytes(bytes, uploaded.buffer, 'single-selection download');
@@ -273,7 +226,7 @@ test.describe('Shared album downloads', () => {
         }
         await selectTiles(page, tiles);
 
-        const zip = await captureWindowOpenBytes(page, /\/download\/jobs\/[^/]+\/file/, () =>
+        const zip = await captureDownloadBytes(page, /\/download\/jobs\/[^/]+\/file/, () =>
           page.getByRole('button', { name: `Download (${ids.length})` }).click()
         );
         expectZipContents(zip, expected, 'UI ZIP');

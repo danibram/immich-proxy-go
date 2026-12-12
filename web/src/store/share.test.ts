@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Asset, SharedLink } from '~/api/types';
 import {
   albumName,
+  appendGalleryMonth,
   assets,
   clearSelection,
   getSelectedAssets,
@@ -29,6 +30,28 @@ describe('Share Store', () => {
     setSharedLink(null);
     setSelectedAssets(new Set<string>());
     setIsSelectionMode(false);
+  });
+
+  it('indexes monthly assets once per load and keeps details when months overlap', () => {
+    const photo = (id: string) => fixtureAsset({ id, fileCreatedAt: '' });
+    const album = () => fixtureLink({
+      id: 'link', key: 'key', type: 'ALBUM', remainingMonths: ['2026-02-01', '2026-01-01'],
+      album: fixtureAlbum({ id: 'album', albumName: 'Photos', assets: [photo('a')] }),
+    });
+    const known = new Set<string>();
+    const first = album();
+    setSharedLink(appendGalleryMonth(first, [photo('a'), photo('b'), photo('b')], known));
+    expect(assets()).toBe(first.album?.assets);
+    expect(known.size).toBe(2);
+
+    mergeAssetDetails({ ...photo('b'), originalFileName: 'b.jpg' });
+    setSharedLink(appendGalleryMonth(sharedLink()!, [photo('b'), photo('c')], known));
+    expect(assets().map(a => a.id)).toEqual(['a', 'b', 'c']);
+    expect(assets()[1].originalFileName).toBe('b.jpg');
+    expect(known.size).toBe(0);
+
+    const refreshed = appendGalleryMonth(album(), [photo('b'), photo('d')], new Set());
+    expect(refreshed.album?.assets.map(a => a.id)).toEqual(['a', 'b', 'd']);
   });
 
   describe('sharedLink state', () => {

@@ -151,6 +151,12 @@ describe('Date Utils', () => {
       expect(range).not.toContain('–');
     });
 
+    it('formats a large album without passing all dates as function arguments', () => {
+      const large = Array<Asset>(150_000).fill(sampleAssets[0]);
+      large.push(sampleAssets[1]);
+      expect(formatAlbumDateRange(large)).toBe(formatAlbumDateRange(sampleAssets));
+    });
+
     it('returns range when assets span months', () => {
       const range = formatAlbumDateRange(sampleAssets);
       expect(range).toContain('–');

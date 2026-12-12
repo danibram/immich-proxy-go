@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto';
+import { crc32 } from 'node:zlib';
+
 export type UploadFormat = 'png' | 'jpg' | 'heic';
 export type FixtureVariant = 'long' | 'short';
 
@@ -26,10 +29,40 @@ const mimeTypes: Record<UploadFormat, string> = {
   heic: 'image/heic',
 };
 
-export function getUploadFixture(variant: FixtureVariant, format: UploadFormat): UploadFixture {
+// Immich deduplicates by checksum. Vary metadata without changing the pixels.
+function uniqueImage(image: Buffer, format: UploadFormat, padding: number): Buffer {
+  const nonce = randomBytes(padding);
+  if (format === 'png') {
+    // Insert a private ancillary chunk before IEND.
+    const chunk = Buffer.alloc(12 + nonce.length);
+    chunk.writeUInt32BE(nonce.length);
+    chunk.write('raNd', 4);
+    nonce.copy(chunk, 8);
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+    return Buffer.concat([image.subarray(0, -12), chunk, image.subarray(-12)]);
+  }
+  if (format === 'jpg') {
+    const scan = image.indexOf(Buffer.from([0xff, 0xda]));
+    const comment = Buffer.from([0xff, 0xfe, 0, 0]);
+    comment.writeUInt16BE(nonce.length + 2, 2);
+    return Buffer.concat([image.subarray(0, scan), comment, nonce, image.subarray(scan)]);
+  }
+  const box = Buffer.alloc(8);
+  box.writeUInt32BE(box.length + nonce.length);
+  box.write('free', 4);
+  return Buffer.concat([image, box, nonce]);
+}
+
+export function getUploadFixture(variant: FixtureVariant, format: UploadFormat, padding = 16): UploadFixture {
+  const image = Buffer.from(ffmpegAndImageIoFixtures[variant][format], 'base64');
   return {
     extension: format,
     mimeType: mimeTypes[format],
-    buffer: Buffer.from(ffmpegAndImageIoFixtures[variant][format], 'base64'),
+    buffer: uniqueImage(image, format, padding),
   };
+}
+
+export function browserUploadFile(baseName: string, format: UploadFormat, padding?: number) {
+  const { mimeType, buffer } = getUploadFixture('long', format, padding);
+  return { name: `${baseName}.${format}`, mimeType, buffer };
 }

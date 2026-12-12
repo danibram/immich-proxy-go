@@ -50,7 +50,7 @@ async function mockAlbum(page: Page, { allowUpload = true } = {}) {
   });
 }
 
-test('loads older months near the end and includes them when selecting the whole album', async ({ page }) => {
+test('keeps older months in the timeline and selection after an upload refresh', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 680 });
   const monthAssets = (count: number, month: number) => Array.from({ length: count }, (_, index) => ({
     ...assets[index % assets.length],
@@ -60,11 +60,18 @@ test('loads older months near the end and includes them when selecting the whole
   }));
   const july = monthAssets(48, 7);
   const pages = new Map([
-    ['2026-06-01', monthAssets(30, 6)],
-    ['2026-05-01', monthAssets(2, 5)],
+    ['2026-06-01', [july[0], ...monthAssets(30, 6)]],
+    ['2026-05-01', [...monthAssets(2, 5), ...monthAssets(2, 5)]],
   ]);
   const requested: string[] = [];
+  let uploaded = false;
+  await page.route('**/share/demo/api/assets', route => {
+    uploaded = true;
+    pages.set('2026-06-01', monthAssets(31, 6));
+    return route.fulfill({ json: { id: 'uploaded', status: 'created' } });
+  });
   await page.route('**/share/demo/api/**', async route => {
+    if (route.request().method() === 'POST') return route.fallback();
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/shared-links/me')) {
       const month = url.searchParams.get('month');
@@ -74,9 +81,9 @@ test('loads older months near the end and includes them when selecting the whole
       } else {
         expect(route.request().headers()['x-ipp-timeline']).toBe('monthly');
         await route.fulfill({ json: {
-          id: 'share-id', type: 'ALBUM', allowDownload: true, expiresAt: null,
+          id: 'share-id', type: 'ALBUM', allowDownload: true, allowUpload: true, expiresAt: null,
           remainingMonths: [...pages.keys()],
-          album: { id: 'album-id', albumName: 'Paged album', assetCount: 80, assets: july },
+          album: { id: 'album-id', albumName: 'Paged album', assetCount: uploaded ? 81 : 80, assets: july },
         } });
       }
       return;
@@ -90,10 +97,21 @@ test('loads older months near the end and includes them when selecting the whole
 
   await page.locator('.album-scroll').evaluate(element => element.scrollTo({ top: element.scrollHeight }));
   await expect.poll(() => requested).toEqual(['2026-06-01']);
+  await expect(page.getByTestId('virtual-timeline').locator('[data-group-date="2026-06-01"]')).toBeAttached();
+  await expect(page.getByTestId('album-meta')).toContainText('Jun 2026');
+
+  const [picker] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('button', { name: 'Add photos' }).click(),
+  ]);
+  await picker.setFiles({ name: 'new.png', mimeType: 'image/png', buffer: png });
+  await expect(page.getByTestId('album-meta')).toContainText('81 items');
+  await expect(page.getByTestId('album-meta')).toContainText('Jun 2026');
+  await page.getByTestId('upload-modal').getByRole('button', { name: 'Close', exact: true }).click();
   await page.getByRole('button', { name: 'Select', exact: true }).click();
   await page.getByRole('button', { name: 'Select all', exact: true }).click();
-  await expect(page.getByText('80 selected', { exact: true })).toBeVisible();
-  expect(requested).toEqual(['2026-06-01', '2026-05-01']);
+  await expect(page.getByText('81 selected', { exact: true })).toBeVisible();
+  expect(requested).toEqual(['2026-06-01', '2026-06-01', '2026-05-01']);
 });
 
 test('mobile header keeps album context and exposes photo-first actions', async ({ page }) => {
@@ -135,8 +153,8 @@ test('the mobile header animates between expanded and compact sizes as the album
       const scroller = el.closest('.album-scroll');
       if (!scroller) throw new Error('Missing album scroll container');
       return new Promise<number>((resolve, reject) => {
-        const measure = (event: TransitionEvent) => {
-          if (event.target !== el || event.propertyName !== 'height') return;
+        const measure = (event: Event) => {
+          if (!(event instanceof TransitionEvent) || event.target !== el || event.propertyName !== 'height') return;
           el.removeEventListener('transitionrun', measure);
           const heightTransition = el.getAnimations().find(
             (animation) =>
@@ -377,4 +395,63 @@ test('a read-only album ignores file drops', async ({ page }) => {
   await expect(page.getByTestId('upload-drop-overlay')).toHaveCount(0);
   await gallery.dispatchEvent('drop', { dataTransfer: photo });
   await expect(page.getByTestId('upload-modal')).toHaveCount(0);
+});
+
+test('hands originals and ZIP files to the browser and allows a second ZIP download', async ({ page }) => {
+  await mockAlbum(page);
+  await page.route('**/api/assets/download', route => route.fulfill({ json: { jobId: 'zip-id' } }));
+  await page.route('**/api/download/jobs/zip-id', route => route.fulfill({ json: { status: 'ready', total: 2 } }));
+  await page.goto('/share/demo');
+  await page.evaluate(() => {
+    document.addEventListener('click', event => {
+      if (!(event.target instanceof HTMLAnchorElement) || !event.target.download) return;
+      event.preventDefault();
+      document.body.dataset.download = event.target.pathname;
+    }, true);
+  });
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  const tiles = page.getByTestId('gallery-item');
+  await tiles.first().click();
+  await page.getByRole('button', { name: 'Download (1)' }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-download', /\/api\/assets\/[^/]+\/original$/);
+  await tiles.nth(1).click();
+  await page.getByRole('button', { name: 'Download (2)' }).click();
+  const zipPath = '/share/demo/api/download/jobs/zip-id/file';
+  await expect(page.locator('body')).toHaveAttribute('data-download', zipPath);
+  const retry = page.getByRole('link', { name: 'Download ZIP again' });
+  await expect(retry).toHaveAttribute('href', zipPath);
+  await page.evaluate(() => { delete document.body.dataset.download; });
+  await retry.click();
+  await expect(page.locator('body')).toHaveAttribute('data-download', zipPath);
+});
+
+test('shows a preparation error if the ZIP job fails', async ({ page }) => {
+  await mockAlbum(page);
+  await page.route('**/api/assets/download', route => route.fulfill({ json: { jobId: 'zip-id' } }));
+  await page.route('**/api/download/jobs/zip-id', route => route.fulfill({ json: { status: 'failed' } }));
+  await page.goto('/share/demo');
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.getByRole('button', { name: 'Select all', exact: true }).click();
+  await page.getByRole('button', { name: 'Download (16)' }).click();
+  await expect(page.getByText('Could not download ZIP')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Download ZIP again' })).toHaveCount(0);
+});
+
+test('rejects oversized ZIP selections before fetching the rest of the album', async ({ page }) => {
+  let pageRequests = 0;
+  await mockAlbum(page);
+  await page.route('**/api/shared-links/me*', route => {
+    pageRequests++;
+    return route.fulfill({ json: {
+      id: 'large', type: 'ALBUM', allowDownload: true, expiresAt: null,
+      remainingMonths: ['2026-06-01'],
+      album: { id: 'album-id', albumName: 'Large album', assetCount: 10001, assets },
+    } });
+  });
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.goto('/share/demo');
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  await page.getByRole('button', { name: 'Select all', exact: true }).click();
+  await expect(page.getByText('Select up to 10,000 items per ZIP.')).toBeVisible();
+  expect(pageRequests).toBe(1);
 });

@@ -313,6 +313,11 @@ async fn create_checks_permissions_expiration_and_the_whole_selection() {
 
 #[test]
 fn validates_request_ids_before_contacting_upstream() {
+    let repeated = json!({"assetIds":[ONE, ONE]}).to_string();
+    assert_eq!(
+        requested_ids(repeated.as_bytes()).unwrap_err(),
+        "Duplicate asset ID"
+    );
     for (data, error) in [
         ("{", "Invalid request body"),
         (r#"{"assetIds":[1,2]}"#, "Invalid request body"),
@@ -329,42 +334,55 @@ fn validates_request_ids_before_contacting_upstream() {
 
 #[test]
 fn local_progress_respects_the_share_deadline() {
-    let jobs = Jobs::new(1);
+    let jobs = Jobs::new(1, DiskQuota::new(1024, 0), 512);
     let owner = credentials("album");
-    let job = jobs.create(
-        &owner,
-        String::new(),
-        "album.zip".into(),
-        vec![ONE.into(), TWO.into()],
-        Some(chrono::Utc::now().fixed_offset()),
-    );
+    let job = jobs
+        .create(
+            &owner,
+            String::new(),
+            "album.zip".into(),
+            vec![ONE.into(), TWO.into()],
+            Some(chrono::Utc::now().fixed_offset()),
+        )
+        .unwrap();
     assert_eq!(jobs.progress(&job, &owner).unwrap_err().0, 410);
 }
 
 #[tokio::test]
 async fn retention_releases_the_completed_zip_and_keeps_failed_jobs() {
     let dir = tempfile::tempdir().unwrap();
-    let jobs = Jobs::new(1);
+    let jobs = Jobs::new(1, DiskQuota::new(1024, 0), 512);
     let owner = credentials("album");
-    let ready = jobs.create(
-        &owner,
-        String::new(),
-        "a.zip".into(),
-        vec![ONE.into(), TWO.into()],
-        None,
-    );
+    let ready = jobs
+        .create(
+            &owner,
+            String::new(),
+            "a.zip".into(),
+            vec![ONE.into(), TWO.into()],
+            None,
+        )
+        .unwrap();
     let zip = tempfile::NamedTempFile::new_in(&dir)
         .unwrap()
         .into_temp_path();
     let path = zip.to_path_buf();
-    jobs.finish(ready.clone(), Ok(zip), Duration::ZERO);
-    let failed = jobs.create(
-        &owner,
-        String::new(),
-        "b.zip".into(),
-        vec![ONE.into(), TWO.into()],
-        None,
+    jobs.finish(
+        ready.clone(),
+        Ok(archive::Archive {
+            path: zip,
+            reservation: jobs.quota.reserve(&path, 8).unwrap(),
+        }),
+        Duration::ZERO,
     );
+    let failed = jobs
+        .create(
+            &owner,
+            String::new(),
+            "b.zip".into(),
+            vec![ONE.into(), TWO.into()],
+            None,
+        )
+        .unwrap();
     jobs.finish(
         failed.clone(),
         Err("Failed to prepare download"),
@@ -378,6 +396,7 @@ async fn retention_releases_the_completed_zip_and_keeps_failed_jobs() {
     .await
     .unwrap();
     assert!(!path.exists());
+    assert_eq!(jobs.quota.used(), 0);
     let failed_status = jobs.lookup(&failed, &owner).unwrap().status(&failed);
     assert_eq!(failed_status["status"], "failed");
     assert_eq!(failed_status["error"], "Failed to prepare download");
@@ -808,7 +827,7 @@ async fn public_api_rechecks_permissions_after_preparing_an_archive() {
             json!({"assets":[{"id":ONE},{"id":TWO,"isTrashed":true}]}),
             404,
         ),
-        (Value::Null, 500),
+        (Value::Null, 502),
     ] {
         *members.write().unwrap() = (!state.is_null()).then_some(state);
         let response = get(&file).send().await.unwrap();
@@ -887,4 +906,47 @@ async fn public_api_rechecks_permissions_after_preparing_an_archive() {
     for url in [&thumb, &video, &file] {
         assert_eq!(get(url).send().await.unwrap().status(), 404);
     }
+}
+
+#[tokio::test]
+async fn zip_charges_staging_output_and_open_responses_against_storage_limits() {
+    let upstream = || {
+        Router::new()
+            .route(
+                "/api/shared-links/me",
+                get(|| async {
+                    Json(json!({"allowDownload":true, "assets":[{"id":ONE},{"id":TWO}]}))
+                }),
+            )
+            .route(
+                "/api/assets/{id}/original",
+                get(|| async {
+                    let bytes =
+                        futures_util::stream::iter([Ok::<_, std::io::Error>("abc"), Ok("def")]);
+                    Body::from_stream(bytes)
+                }),
+            )
+    };
+    for (total, zip_limit) in [(11, 1024), (23, 1024), (1024, 12)] {
+        let mut app = fixture(upstream(), "original", true).await;
+        let quota = DiskQuota::new(total, 0);
+        Arc::get_mut(&mut app).unwrap().downloads = Jobs::new(1, quota.clone(), zip_limit);
+        let id = start(&app, &[ONE, TWO]).await;
+        until(&app, &id, |job| job["status"] == "failed").await;
+        assert_eq!(quota.used(), 0);
+    }
+    let app = fixture(upstream(), "original", true).await;
+    let quota = app.downloads.quota.clone();
+    let id = start(&app, &[ONE, TWO]).await;
+    until(&app, &id, |job| job["status"] == "ready").await;
+    let response = file(app, credentials("album"), request(""), &id).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let len = response.headers()["content-length"]
+        .to_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert_eq!(quota.used(), len);
+    drop(response);
+    assert_eq!(quota.used(), 0);
 }

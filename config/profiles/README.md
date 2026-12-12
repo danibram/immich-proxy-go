@@ -6,6 +6,8 @@ Ready-to-use configuration presets:
 - `family-upload.yaml`: downloads enabled, intended for trusted/private sharing.
 - `strict.yaml`: hardened public exposure (low limits, hotlink protection, HSTS).
 
+The strict and read-only profiles disable chunked uploads and cap direct requests at 25 MiB. Disable `allowUpload` on the Immich link for a read-only gallery. All profiles assume a trusted reverse proxy that replaces client IP headers. Set `trust_proxy_headers: false` for direct access. See the [deployment guide](../../docs/specs/deployment.md).
+
 ## Quick Use
 
 From repo root:

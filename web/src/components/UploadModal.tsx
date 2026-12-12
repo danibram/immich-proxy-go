@@ -23,7 +23,7 @@ import {
   createUploadRouter,
   type UploadFn,
 } from '~/upload/chunked';
-import { readUploadLimits } from '~/upload/limits';
+import { readUploadLimits, routeUpload } from '~/upload/limits';
 import {
   isFailed,
   isTerminal,
@@ -89,6 +89,7 @@ export default function UploadModal(props: Props) {
       });
 
   const queue = new UploadQueue({
+    needsChecksum: (file) => Boolean(demo) || routeUpload(file.size, uploadLimits) === 'chunked',
     hashFile: (file) => hasher.hash(file),
     uploadFile,
     classifyFailure,

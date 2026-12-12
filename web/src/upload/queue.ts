@@ -42,6 +42,7 @@ export interface UploadQueueSummary {
 }
 
 export interface UploadQueueDeps {
+  needsChecksum(file: File): boolean;
   hashFile(file: File): Promise<string>;
   uploadFile(file: File, options: UploadOptions): Promise<UploadResult>;
   classifyFailure(error: unknown): UploadFailure;
@@ -95,7 +96,7 @@ export class UploadQueue {
       const item: UploadQueueItem = {
         id: this.nextId++,
         file,
-        status: 'pending',
+        status: this.deps.needsChecksum(file) ? 'pending' : 'queued',
         progress: 0,
       };
       this.items.push(item);
@@ -103,7 +104,8 @@ export class UploadQueue {
     });
     this.hadActivity = true;
     this.emit();
-    void this.prepareUploads(batch.map((item) => item.id));
+    this.pump();
+    void this.prepareUploads(batch.filter(item => item.status === 'pending').map(item => item.id));
     return batch.map((item) => ({ ...item }));
   }
 

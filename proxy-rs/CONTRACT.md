@@ -24,4 +24,8 @@ Cada petición registra un nombre de ruta fijo, el estado, el método, la direcc
 
 Las peticiones de JSON tienen un plazo de 30 segundos. Las de medios limitan la espera de cabeceras y los periodos sin lectura. El envío del archivo reensamblado concede a Immich cinco minutos para contestar una vez consumido el cuerpo.
 
+`immich::admission` cuenta cada envío, incluidas las redirecciones de lectura y los reintentos explícitos. El cuerpo de la respuesta conserva la plaza hasta que termina o se descarta. Las transferencias pueden consumir hasta la mitad de las plazas y de la frecuencia global. El router separa los límites por IP de contraseñas, miniaturas y el resto de rutas del enlace.
+
+`quota` reserva espacio para los fragmentos de subida, los archivos intermedios y los ZIP. Una descarga abierta conserva la reserva aunque caduque el trabajo. Los [límites de configuración](../docs/specs/config.md#capacity-and-storage) se aplican por proceso.
+
 La suite HTTP ejecuta cada método y ruta con los dos formatos de enlace. [Inventario](../e2e/contract/routes.tsv)

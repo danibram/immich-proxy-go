@@ -599,4 +599,42 @@ def limited(r):
         r.call(f"password {i}", "POST", base + ME + "/password", status, {"password": "wrong"})
     for i, status in enumerate((200, 200, 429)):
         r.call(f"listing {i}", "GET", r.base("open") + ME, status)
-    r.call("thumbnails outside limit", "GET", r.base("open") + THUMBNAIL, 200)
+    r.call("thumbnail quota independent of listings", "GET", r.base("open") + THUMBNAIL, 200)
+
+def transfer_recovery(r):
+    if r.fixture.version == 3:
+        key = (r.kind + "-short-zip", "/api/timeline/bucket")
+        before = r.fixture.hits[key]
+        download(r, "short-zip")
+        # Creation and file retrieval each recheck only the two selected months.
+        expect(r.fixture.hits[key] - before, 4)
+    for headers in ({}, {"X-IPP-Timeline": "monthly"}):
+        r.call("album failed " + str(len(headers)), "GET", r.base("album-error") + ME,
+               502, headers=headers)
+    if r.fixture.version == 2:
+        r.call("attachment failed", "POST", r.base("attach-error") + ASSETS, 409,
+               b"fixture file", FORM)
+    path = r.base("transient-upload") + UPLOAD
+    total = MIB + len(TAIL)
+    headers = {"X-Upload-Id": "retry-tail", "X-Upload-Filename": "upload.jpg",
+               "X-Upload-Content-Type": "image/jpeg", "X-Upload-Checksum": CHECKSUM,
+               "Content-Range": f"bytes 0-{MIB-1}/{total}"}
+    tail = {"X-Upload-Id": "retry-tail", "Content-Range": f"bytes {MIB}-{total-1}/{total}"}
+    preflight = r.call("allowed chunk headers", "OPTIONS", path, 200, headers={
+        "Origin": ORIGIN, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": ", ".join(headers),
+    })
+    expect(preflight.headers.get("access-control-allow-origin"), ORIGIN)
+    before = len(r.fixture.uploads)
+    r.call("start", "POST", path, 204, FIRST, headers)
+    r.call("temporary error", "POST", path, 503, TAIL, tail)
+    r.call("retry last chunk", "POST", path, 201, TAIL, tail)
+    expect(r.fixture.uploads[before:], [(r.kind + "-transient-upload", FIRST + TAIL, None)])
+    expect([entry.name for entry in r.spool.rglob("*") if entry.is_file()], [])
+
+
+def thumbnail_limit(r):
+    before = r.fixture.hits.copy()
+    reply = r.call("thumbnail rejected", "GET", r.base("open") + THUMBNAIL, 429)
+    expect(reply.headers["retry-after"], "60")
+    expect(r.fixture.hits, before)
