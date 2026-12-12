@@ -1,6 +1,7 @@
 use std::{
     env,
     error::Error,
+    net::IpAddr,
     panic::AssertUnwindSafe,
     path::PathBuf,
     sync::Arc,
@@ -30,6 +31,7 @@ struct Server {
     app: App,
     general: RateLimiter,
     passwords: RateLimiter,
+    thumbnails: RateLimiter,
     headers: HeaderMap,
 }
 
@@ -115,6 +117,7 @@ pub fn router(app: App) -> Router {
     let server = Arc::new(Server {
         general: RateLimiter::new(cfg.security.rate_limit),
         passwords: RateLimiter::new(cfg.security.password_rate_limit),
+        thumbnails: RateLimiter::new(cfg.security.thumbnail_rate_limit),
         headers: middleware::security_headers(cfg),
         app,
     });
@@ -132,9 +135,7 @@ async fn dispatch(State(server): State<Arc<Server>>, req: Request) -> Response {
     let cors = middleware::cors(&req, &cfg.security.allowed_origins, &cfg.proxy.public_url);
     let ip = middleware::client_ip(&req, cfg.security.trust_proxy_headers);
     let remote = if cfg.security.trust_proxy_headers {
-        ip.parse::<std::net::IpAddr>()
-            .map(|addr| addr.to_string())
-            .unwrap_or_default()
+        ip.to_string()
     } else {
         req.extensions()
             .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
@@ -147,7 +148,7 @@ async fn dispatch(State(server): State<Arc<Server>>, req: Request) -> Response {
         log_route = "preflight";
         StatusCode::OK.into_response()
     } else {
-        AssertUnwindSafe(route(&server, &path, req, &ip, &mut log_route))
+        AssertUnwindSafe(route(&server, &path, req, ip, &mut log_route))
             .catch_unwind()
             .await
             .unwrap_or_else(|_| error(500, "Internal Server Error"))
@@ -185,11 +186,20 @@ fn method_not_allowed(request_method: &Method, methods: &[&'static str]) -> Resp
     res
 }
 
+fn share_path(path: &str) -> Option<(bool, &str, &str)> {
+    let (slug, tail) = path
+        .strip_prefix("/s/")
+        .map(|v| (true, v))
+        .or_else(|| path.strip_prefix("/share/").map(|v| (false, v)))?;
+    let (key, rest) = tail.split_once('/').unwrap_or((tail, ""));
+    Some((slug, key, rest))
+}
+
 async fn route(
     server: &Server,
     path: &str,
     req: Request,
-    ip: &str,
+    ip: IpAddr,
     log_route: &mut &'static str,
 ) -> Response {
     let app = &server.app;
@@ -209,13 +219,8 @@ async fn route(
         )
             .into_response();
     }
-    if let Some((slug, tail)) = path
-        .strip_prefix("/s/")
-        .map(|v| (true, v))
-        .or_else(|| path.strip_prefix("/share/").map(|v| (false, v)))
-    {
+    if let Some((slug, key, rest)) = share_path(path) {
         *log_route = "share.unmatched";
-        let (key, rest) = tail.split_once('/').unwrap_or((tail, ""));
         if key.is_empty() {
             return error(400, "Share key required");
         }
@@ -361,7 +366,7 @@ async fn share(
     c: Credentials,
     path: &str,
     req: Request,
-    ip: &str,
+    ip: IpAddr,
     log_route: &mut &'static str,
 ) -> Response {
     let app = &server.app;
@@ -390,11 +395,11 @@ async fn share(
     };
     *log_route = endpoint.log_route();
     let limiter = match endpoint {
-        Endpoint::Password => Some(&server.passwords),
-        Endpoint::Thumbnail(..) => None,
-        _ => Some(&server.general),
+        Endpoint::Password => &server.passwords,
+        Endpoint::Thumbnail(..) => &server.thumbnails,
+        _ => &server.general,
     };
-    if limiter.is_some_and(|limiter| !limiter.allow(ip.to_owned())) {
+    if !limiter.allow(ip) {
         return rate_limited();
     }
     let app = Arc::clone(app);
@@ -423,6 +428,7 @@ mod transport {
     use axum::{
         body::{Body, HttpBody},
         extract::{ConnectInfo, Request, connect_info::Connected},
+        http::Method,
         middleware::Next,
         response::Response,
         serve::{IncomingStream, Listener},
@@ -447,12 +453,14 @@ mod transport {
     struct Limits {
         read: Duration,
         write: Duration,
+        upload: Duration,
         idle: Duration,
     }
 
-    const GO_TIMEOUTS: Limits = Limits {
+    const TIMEOUTS: Limits = Limits {
         read: Duration::from_secs(30),
         write: Duration::from_secs(60),
+        upload: Duration::from_secs(15 * 60),
         idle: Duration::from_secs(120),
     };
 
@@ -496,7 +504,7 @@ mod transport {
             Ok(Self {
                 primary: nonblocking(primary)?,
                 ipv4: second.map(nonblocking).transpose()?,
-                limits: GO_TIMEOUTS,
+                limits: TIMEOUTS,
             })
         }
 
@@ -553,8 +561,10 @@ mod transport {
     enum Phase {
         Headers(Instant),
         Active {
+            handler_until: Instant,
+            upload: bool,
             read_until: Option<Instant>,
-            write_until: Instant,
+            write_until: Option<Instant>,
             response_done: bool,
         },
         Idle(Instant),
@@ -578,29 +588,42 @@ mod transport {
             self.phase.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        fn start_request(&self, has_body: bool) -> Instant {
+        fn start_request(&self, req: &Request) -> Instant {
             let now = Instant::now();
-            let write_until = now + self.limits.write;
+            let upload = req.method() == Method::POST
+                && matches!(
+                    super::share_path(req.uri().path()),
+                    Some((_, _, "api/assets" | "api/upload"))
+                );
+            let handler_until = now
+                + if upload {
+                    self.limits.upload
+                } else {
+                    self.limits.write
+                };
             let mut phase = self.phase();
             let read_until = match *phase {
-                Phase::Headers(t) => t,
+                Phase::Headers(t) if !upload => t,
                 _ => now + self.limits.read,
             };
             *phase = Phase::Active {
-                read_until: has_body.then_some(read_until),
-                write_until,
+                handler_until,
+                upload,
+                read_until: (!req.body().is_end_stream()).then_some(read_until),
+                write_until: None,
                 response_done: false,
             };
-            write_until
+            handler_until
         }
 
-        fn end_body(&self, write_until: Instant, response: bool) {
+        fn end_body(&self, handler_until: Instant, response: bool) {
             if let Phase::Active {
-                write_until: current,
+                handler_until: current,
                 read_until,
                 response_done,
+                ..
             } = &mut *self.phase()
-                && *current == write_until
+                && *current == handler_until
             {
                 if response {
                     *response_done = true;
@@ -613,13 +636,13 @@ mod transport {
 
     struct BodyGuard {
         state: Connection,
-        write_until: Instant,
+        handler_until: Instant,
         response: bool,
     }
 
     impl Drop for BodyGuard {
         fn drop(&mut self) {
-            self.state.end_body(self.write_until, self.response);
+            self.state.end_body(self.handler_until, self.response);
         }
     }
 
@@ -640,26 +663,29 @@ mod transport {
             return next.run(req).await;
         };
         req.extensions_mut().insert(ConnectInfo(state.addr));
-        let write_until = state.start_request(!req.body().is_end_stream());
+        let handler_until = state.start_request(&req);
         let req = req.map(|body| {
             track(
                 body,
                 BodyGuard {
                     state: state.clone(),
-                    write_until,
+                    handler_until,
                     response: false,
                 },
             )
         });
-        let res = tokio::time::timeout_at(write_until, next.run(req))
+        let res = tokio::time::timeout_at(handler_until, next.run(req))
             .await
             .unwrap_or_else(|_| crate::error(503, "Request timed out"));
+        if let Phase::Active { write_until, .. } = &mut *state.phase() {
+            *write_until = Some(Instant::now() + state.limits.write);
+        }
         res.map(|body| {
             track(
                 body,
                 BodyGuard {
                     state,
-                    write_until,
+                    handler_until,
                     response: true,
                 },
             )
@@ -698,16 +724,26 @@ mod transport {
             let deadline = match phase {
                 Phase::Headers(t) | Phase::Idle(t) => t,
                 Phase::Active {
+                    handler_until,
                     read_until,
                     write_until,
                     ..
-                } => read_until.unwrap_or(write_until),
+                } => read_until.or(write_until).unwrap_or(handler_until),
             };
             check(self.read_timer.as_mut(), deadline, cx)?;
             let len = buf.filled().len();
             let result = Pin::new(&mut self.tcp).poll_read(cx, buf);
-            if matches!(phase, Phase::Idle(_)) && buf.filled().len() > len {
-                *self.state.phase() = Phase::Headers(Instant::now() + self.state.limits.read);
+            if buf.filled().len() > len {
+                let next = Instant::now() + self.state.limits.read;
+                match &mut *self.state.phase() {
+                    phase @ Phase::Idle(_) => *phase = Phase::Headers(next),
+                    Phase::Active {
+                        upload: true,
+                        read_until: Some(deadline),
+                        ..
+                    } => *deadline = next,
+                    _ => {}
+                }
             }
             result
         }
@@ -716,10 +752,26 @@ mod transport {
     impl DeadlineSocket {
         fn check_write(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
             let phase = *self.state.phase();
-            if let Phase::Active { write_until, .. } = phase {
+            if let Phase::Active {
+                write_until: Some(write_until),
+                ..
+            } = phase
+            {
                 check(self.write_timer.as_mut(), write_until, cx)?;
             }
             Ok(())
+        }
+
+        fn record_write(&self, result: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
+            if matches!(result, Poll::Ready(Ok(n)) if n > 0)
+                && let Phase::Active {
+                    write_until: Some(until),
+                    ..
+                } = &mut *self.state.phase()
+            {
+                *until = Instant::now() + self.state.limits.write;
+            }
+            result
         }
     }
 
@@ -730,7 +782,8 @@ mod transport {
             buf: &[u8],
         ) -> Poll<io::Result<usize>> {
             self.check_write(cx)?;
-            Pin::new(&mut self.tcp).poll_write(cx, buf)
+            let result = Pin::new(&mut self.tcp).poll_write(cx, buf);
+            self.record_write(result)
         }
         fn is_write_vectored(&self) -> bool {
             self.tcp.is_write_vectored()
@@ -741,7 +794,8 @@ mod transport {
             buf: &[io::IoSlice<'_>],
         ) -> Poll<io::Result<usize>> {
             self.check_write(cx)?;
-            Pin::new(&mut self.tcp).poll_write_vectored(cx, buf)
+            let result = Pin::new(&mut self.tcp).poll_write_vectored(cx, buf);
+            self.record_write(result)
         }
         fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
             self.check_write(cx)?;
@@ -829,12 +883,38 @@ mod transport {
                 limits: Limits {
                     read: Duration::from_millis(300),
                     write: Duration::from_millis(700),
+                    upload: Duration::from_secs(3),
                     idle: Duration::from_millis(1100),
                 },
             };
             let router = Router::new()
                 .route("/", get(|| async { "fixture" }))
                 .route("/body", post(|body: bytes::Bytes| async move { body }))
+                .route(
+                    "/s/album/api/assets",
+                    post(|body: bytes::Bytes| async move { body }),
+                )
+                .route(
+                    "/share/album/api/upload",
+                    post(|body: bytes::Bytes| async move {
+                        tokio::time::sleep(Duration::from_millis(850)).await;
+                        body
+                    }),
+                )
+                .route(
+                    "/flow",
+                    get(|| async {
+                        use futures_util::{StreamExt, stream};
+                        Body::from_stream(
+                            stream::iter(["one", "two", "three", "four", "five"]).then(
+                                |piece| async move {
+                                    tokio::time::sleep(Duration::from_millis(210)).await;
+                                    Ok::<_, io::Error>(piece)
+                                },
+                            ),
+                        )
+                    }),
+                )
                 .route(
                     "/later",
                     get(|| async {
@@ -918,11 +998,55 @@ mod transport {
         }
 
         #[tokio::test]
+        async fn writes_in_progress_continue_past_the_original_deadline() {
+            let (addr, server) = fixture().await;
+            let mut socket = TcpStream::connect(addr).await.unwrap();
+            socket
+                .write_all(b"GET /flow HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut reply = String::new();
+            timeout(Duration::from_secs(3), socket.read_to_string(&mut reply))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(reply.starts_with("HTTP/1.1 200"));
+            assert!(reply.contains("five"));
+            assert!(reply.ends_with("0\r\n\r\n"));
+            server.abort();
+        }
+
+        #[tokio::test]
+        async fn upload_progress_extends_read_deadline_and_allows_final_forwarding() {
+            let (addr, server) = fixture().await;
+            for path in ["/s/album/api/assets", "/share/album/api/upload"] {
+                let mut socket = TcpStream::connect(addr).await.unwrap();
+                let head = format!(
+                    "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\nConnection: close\r\n\r\n"
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                for byte in b"complete" {
+                    tokio::time::sleep(Duration::from_millis(110)).await;
+                    socket.write_u8(*byte).await.unwrap();
+                }
+                let mut reply = String::new();
+                timeout(Duration::from_secs(3), socket.read_to_string(&mut reply))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(reply.starts_with("HTTP/1.1 200"));
+                assert!(reply.ends_with("complete"));
+            }
+            server.abort();
+        }
+
+        #[tokio::test]
         async fn deadlines_cover_headers_body_and_handler() {
             let (addr, server) = fixture().await;
             for message in [
                 b"GET / HTTP/1.1\r\nHost: localhost\r\n".as_slice(),
                 b"POST /body HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nConnection: close\r\n\r\na",
+                b"POST /s/album/api/assets HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nConnection: close\r\n\r\na",
                 b"GET /later HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
             ] {
                 let mut socket=TcpStream::connect(addr).await.unwrap();

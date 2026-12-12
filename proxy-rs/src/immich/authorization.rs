@@ -71,7 +71,7 @@ impl From<ApiError> for RejectedShare {
             ApiError::Password | ApiError::Forbidden => Some(Revocation::Credential),
             ApiError::Link | ApiError::Expired => Some(Revocation::Link),
             ApiError::Unavailable | ApiError::Internal => Some(Revocation::MediaGrant),
-            ApiError::Asset => None,
+            ApiError::Asset | ApiError::Busy => None,
         };
         Self { error, revocation }
     }

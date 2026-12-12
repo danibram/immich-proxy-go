@@ -11,6 +11,7 @@ vi.mock('~/api/client', async (importOriginal) => {
     ...actual,
     api: {
       uploadAsset: vi.fn(),
+      uploadChunk: vi.fn(),
       getSharedLink: vi.fn(),
     },
   };
@@ -107,7 +108,8 @@ describe('UploadModal Component', () => {
     expect(api.uploadAsset).not.toHaveBeenCalled();
   });
 
-  it('switches from waiting for the picker to preparing a large selection', () => {
+  it('starts direct uploads without hashing the selection', () => {
+    vi.mocked(api.uploadAsset).mockImplementation(() => new Promise(() => {}));
     const { container } = render(() => <UploadModal isOpen={true} onClose={() => {}} />);
     const fileInput = container.querySelector('input[type="file"]');
     if (!fileInput) throw new Error('Missing file input');
@@ -121,8 +123,9 @@ describe('UploadModal Component', () => {
     fireEvent.change(fileInput, { target: { files } });
     expect(screen.queryByText('Waiting for files from the picker…')).not.toBeInTheDocument();
     expect(screen.getByTestId('upload-count')).toHaveTextContent('0 of 200');
-    expect(screen.getByText('Preparing files…')).toBeInTheDocument();
-    expect(api.uploadAsset).not.toHaveBeenCalled();
+    expect(screen.queryByText('Preparing files…')).not.toBeInTheDocument();
+    expect(api.uploadAsset).toHaveBeenCalled();
+    expect(vi.mocked(api.uploadAsset).mock.calls[0][1]?.checksum).toBeUndefined();
   });
 
   it('handles file selection', async () => {
@@ -272,28 +275,30 @@ describe('UploadModal Component', () => {
     });
   });
 
-  it('sends the computed checksum with the upload', async () => {
-    const mockUpload = vi.mocked(api.uploadAsset);
-
-    mockUpload.mockResolvedValue({ id: 'asset-1' });
-    mockLink();
-
-    await createRoot(async (dispose) => {
-      const { container } = render(() => <UploadModal isOpen={true} onClose={() => { }} />);
-      const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
-
-      Object.defineProperty(fileInput, 'files', {
-        value: [new File(['abc'], 'photo.jpg', { type: 'image/jpeg' })],
-        configurable: true,
-      });
-      fireEvent.change(fileInput);
-
-      await waitFor(() => expect(mockUpload).toHaveBeenCalledTimes(1));
-      const expected = 'a9993e364706816aba3e25717850c26c9cd0d89d';
-      expect(mockUpload.mock.calls[0][1]?.checksum).toBe(expected);
-
-      dispose();
+  it('sends the computed checksum only with the first chunk', async () => {
+    const limits = ['ipp-upload-chunk-size', 'ipp-upload-chunked-max'].map((name, i) => {
+      const tag = document.createElement('meta');
+      tag.name = name;
+      tag.content = i ? '6' : '2';
+      document.head.appendChild(tag);
+      return tag;
     });
+    try {
+      const upload = vi.mocked(api.uploadChunk);
+      upload.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ id: 'asset-1' });
+      mockLink();
+      const { container } = render(() => <UploadModal isOpen={true} onClose={() => {}} />);
+      const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+      const file = new File(['abc'], 'photo.jpg', { type: 'image/jpeg' });
+      fireEvent.change(input, { target: { files: [file] } });
+
+      await waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+      expect(upload.mock.calls[0][0].meta?.checksum).toBe('a9993e364706816aba3e25717850c26c9cd0d89d');
+      expect(upload.mock.calls[1][0].meta).toBeUndefined();
+      expect(api.uploadAsset).not.toHaveBeenCalled();
+    } finally {
+      limits.forEach(tag => tag.remove());
+    }
   });
 
   it('continues the queue past a permanently failed file and renders the i18n caption', async () => {

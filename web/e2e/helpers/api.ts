@@ -1,4 +1,4 @@
-import { expect, type APIRequestContext, type Playwright } from '@playwright/test';
+import { expect, type APIRequestContext, type PlaywrightWorkerArgs } from '@playwright/test';
 
 export interface SharedLinkCapabilities {
   allowDownload: boolean;
@@ -34,7 +34,6 @@ export interface SharedUploadFile {
 
 export interface SharedUploadResult {
   id: string;
-  status: 'created' | 'duplicate' | 'replaced';
 }
 
 export function shareApiPath(route: ShareRoute, path: string): string {
@@ -113,17 +112,11 @@ export async function uploadAssetThroughShare(
     },
   });
   const body = await response.text();
-  expect([200, 201], body).toContain(response.status());
+  expect(response.status(), body).toBe(201);
 
   const upload = requireRecord(JSON.parse(body) as unknown, 'upload response');
-  const status = requireString(upload.status, 'upload status');
-  if (status !== 'created' && status !== 'duplicate' && status !== 'replaced') {
-    throw new Error(`unexpected upload status: ${status}`);
-  }
-  return {
-    id: requireString(upload.id, 'uploaded asset id'),
-    status,
-  };
+  expect(upload.status).toBe('created');
+  return { id: requireString(upload.id, 'uploaded asset id') };
 }
 
 export async function downloadAssetThroughShare(
@@ -211,7 +204,7 @@ export async function validateSharePassword(
 }
 
 export async function withFreshRequest(
-  playwright: Playwright,
+  playwright: PlaywrightWorkerArgs['playwright'],
   fn: (request: APIRequestContext) => Promise<void>
 ): Promise<void> {
   const baseURL = process.env.E2E_EXTERNAL_BASE_URL;

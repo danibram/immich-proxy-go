@@ -65,6 +65,14 @@
   transition: width 0.18s ease;
 }
 
+.app-share .dl-retry {
+  display: inline-block;
+  margin-top: 16px;
+  color: var(--fg-1);
+  font-size: 14px;
+  text-decoration: underline;
+}
+
 .app-share .dl-done {
   margin-top: 18px;
   width: 100%;

@@ -63,6 +63,17 @@ function readMetrics(el: HTMLElement): LayoutMetrics {
   };
 }
 
+function unchangedRow(prev: LayoutRow | undefined, row: LayoutRow): boolean {
+  return !!prev && prev.kind === 'assets' && row.kind === 'assets' &&
+    prev.top === row.top && prev.height === row.height &&
+    prev.items.length === row.items.length &&
+    prev.items.every((item, index) => {
+      const next = row.items[index];
+      return item.asset === next.asset && item.left === next.left &&
+        item.width === next.width && item.height === next.height;
+    });
+}
+
 function Thumb(props: { assetId: string }) {
   const thumbnail = useShareThumbnail();
   const loader = createRetryingImage({
@@ -105,7 +116,10 @@ export default function AssetTimeline(props: Props) {
     typeof window !== 'undefined' ? window.innerHeight : 900
   );
   const [layoutScrollTop, setLayoutScrollTop] = createSignal(0);
-  const [metrics, setMetrics] = createSignal<LayoutMetrics>(FALLBACK_METRICS);
+  const [metrics, setMetrics] = createSignal<LayoutMetrics>(FALLBACK_METRICS, {
+    equals: (a, b) => a.rowHeight === b.rowHeight && a.gap === b.gap &&
+      a.headerHeight === b.headerHeight && a.groupSpacing === b.groupSpacing,
+  });
   const [fastScroll, setFastScroll] = createSignal(false);
 
   const getScrollContainer = () => props.scrollContainer?.();
@@ -133,12 +147,20 @@ export default function AssetTimeline(props: Props) {
     if (!fastScroll()) setLoadRange(range);
   });
 
-  const visibleRows = createMemo<LayoutRow[]>(() => {
+  let previousStart = 0;
+  const visibleRows = createMemo<LayoutRow[]>((previous) => {
     const { rows } = layout();
     const range = renderRange();
     if (range.end < range.start) return [];
-    return rows.slice(range.start, range.end + 1);
-  });
+    const visible = rows.slice(range.start, range.end + 1);
+    // Solid keys For by reference. Keep mounted thumbnails when older months arrive.
+    for (let i = 0; i < visible.length; i++) {
+      const prev = previous[range.start + i - previousStart];
+      if (prev !== visible[i] && unchangedRow(prev, visible[i])) visible[i] = prev;
+    }
+    previousStart = range.start;
+    return visible;
+  }, []);
 
   const rowLoads = createMemo(() => {
     const render = renderRange();

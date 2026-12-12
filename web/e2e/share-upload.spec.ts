@@ -59,13 +59,11 @@ test.describe('Shared album uploads', () => {
           filename: `${routeScenario.fixtureVariant}-upload.${fixture.extension}`,
         });
 
-        if (upload.status === 'created') {
-          await expect
-            .poll(() => fetchSharedAlbumAssetCount(request, route, album.albumId), {
-              message: `${format} upload should increase the shared album asset count`,
-            })
-            .toBe(album.assetCount + 1);
-        }
+        await expect
+          .poll(() => fetchSharedAlbumAssetCount(request, route, album.albumId), {
+            message: `${format} upload should increase the shared album asset count`,
+          })
+          .toBe(album.assetCount + 1);
 
         const original = await downloadAssetThroughShare(request, route, upload.id);
         expect(original.equals(fixture.buffer)).toBe(true);

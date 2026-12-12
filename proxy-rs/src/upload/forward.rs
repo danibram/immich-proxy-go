@@ -1,5 +1,4 @@
 use axum::{
-    body::Body,
     http::{HeaderValue, StatusCode},
     response::Response,
 };
@@ -14,7 +13,7 @@ use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
 use super::{Access, Fault, spool::Session};
-use crate::{App, error, immich::UploadMode};
+use crate::{App, error};
 
 const READ_BUFFER: usize = 64 * 1024;
 
@@ -116,42 +115,70 @@ pub(super) async fn complete(
     if !app.share_access.sessions.is_active(credentials) {
         return crate::immich::ApiError::Password.response();
     }
-    let (content_type, body) = multipart(form(session.clone()));
+    let (content_type, body) = multipart(form(session));
+    send(app, access, content_type, body).await
+}
+
+pub(super) async fn send(
+    app: &App,
+    mut access: Access,
+    content_type: HeaderValue,
+    body: reqwest::Body,
+) -> Response {
+    if access.album.is_some() {
+        match app.upstream.supports_login(access.c.upstream()).await {
+            Ok(true) => access.album = None,
+            Ok(false) => (),
+            Err(err) => return err.response(),
+        }
+    }
     let resp = app
         .upstream
-        .upload(access.c.upstream(), content_type, body, UploadMode::Spooled)
+        .upload(access.c.upstream(), content_type, body)
         .await;
     match resp {
         Ok(resp) => relay(app, &access, resp).await,
-        Err(_) => error(500, "Failed to upload asset"),
+        Err(err) => err.response(),
     }
 }
 
-pub(super) async fn relay(app: &App, access: &Access, resp: reqwest::Response) -> Response {
+async fn relay(app: &App, access: &Access, resp: reqwest::Response) -> Response {
     let status = resp.status();
-    let mut headers = resp.headers().clone();
-    let Ok(bytes) = resp.bytes().await else {
-        return error(500, "Failed to read upload response");
+    if !status.is_success() {
+        let code = if status.is_client_error() || status.is_server_error() {
+            status.as_u16()
+        } else {
+            502
+        };
+        let mut res = error(code, "Failed to upload asset");
+        if let Some(retry) = resp.headers().get(axum::http::header::RETRY_AFTER) {
+            res.headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, retry.clone());
+        }
+        return res;
+    }
+    let Ok(result) = resp.json::<Value>().await else {
+        return error(502, "Invalid upload response");
     };
-    if status == StatusCode::OK
-        && let Ok(result) = serde_json::from_slice::<Value>(&bytes)
-        && result["status"] == "duplicate"
-    {
+    if result["status"] == "duplicate" {
         return crate::json(200, &json!({"status":"duplicate"}));
     }
+    let Some(id) = result["id"].as_str().filter(|s| !s.is_empty()) else {
+        return error(502, "Invalid upload response");
+    };
     if status == StatusCode::CREATED
         && let Some(album) = &access.album
-        && let Ok(result) = serde_json::from_slice::<Value>(&bytes)
-        && let Some(id) = result["id"].as_str().filter(|s| !s.is_empty())
-    {
-        app.upstream
+        && app
+            .upstream
             .attach_uploaded_asset(access.c.upstream(), album, id)
-            .await;
+            .await
+            .is_err()
+    {
+        return error(409, "File uploaded but could not be added to the album");
     }
-    headers.remove("transfer-encoding");
-    headers.remove("connection");
-    let mut output = Response::new(Body::from(bytes));
-    *output.status_mut() = status;
-    *output.headers_mut() = headers;
-    output
+    let mut output = json!({"id":id});
+    if result["status"] == "created" {
+        output["status"] = "created".into();
+    }
+    crate::json(status.as_u16(), &output)
 }

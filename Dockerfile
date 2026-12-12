@@ -15,10 +15,10 @@ RUN apk add --no-cache musl-dev
 WORKDIR /app/proxy-rs
 COPY proxy-rs/Cargo.toml proxy-rs/Cargo.lock ./
 COPY proxy-rs/src/ ./src/
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --locked --release && cp target/release/immich-public-proxy /app/immich-proxy
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/app/proxy-rs/target,sharing=locked \
+    touch src/main.rs && cargo build --locked --release && cp target/release/immich-public-proxy /app/immich-proxy
 
-FROM alpine:3.19 AS rust
+FROM alpine:3.23 AS rust
 
 WORKDIR /app
 

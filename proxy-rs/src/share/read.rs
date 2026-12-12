@@ -60,8 +60,7 @@ pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
                 link.album = Some(details);
                 link.remaining_months = months;
             }
-            Err(err) if paged => return err.response(),
-            Err(_) => (),
+            Err(err) => return err.response(),
         }
     }
     let link = policy.public_view(link);

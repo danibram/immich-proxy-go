@@ -18,7 +18,7 @@ export const [isUploading, setIsUploading] = createSignal(false);
 export const [isSelectionMode, setIsSelectionMode] = createSignal(false);
 export const [selectedAssets, setSelectedAssets] = createSignal<Set<string>>(new Set());
 
-export const assets = createMemo(() => {
+export function assets(): Asset[] {
   const link = sharedLink();
   if (!link) return [];
 
@@ -27,7 +27,22 @@ export const assets = createMemo(() => {
   }
 
   return link.assets || [];
-});
+}
+
+export function appendGalleryMonth(link: SharedLink, page: Asset[], known: Set<string>): SharedLink {
+  if (!link.album || !link.remainingMonths?.length) return link;
+  const list = link.album.assets;
+  if (!known.size) {
+    for (const asset of list) known.add(asset.id);
+  }
+  for (const asset of page) {
+    if (known.has(asset.id)) continue;
+    known.add(asset.id);
+    list.push(asset);
+  }
+  if (link.remainingMonths.length === 1) known.clear();
+  return { ...link, remainingMonths: link.remainingMonths.slice(1) };
+}
 
 export const albumName = createMemo(() => {
   const link = sharedLink();

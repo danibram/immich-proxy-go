@@ -1,6 +1,6 @@
 use std::{
-    collections::HashMap,
-    net::SocketAddr,
+    collections::{HashMap, VecDeque, hash_map::Entry},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -17,24 +17,24 @@ pub fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-pub fn client_ip(req: &Request, trust_proxy_headers: bool) -> String {
+pub fn client_ip(req: &Request, trust_proxy_headers: bool) -> IpAddr {
     if trust_proxy_headers {
         for name in ["x-forwarded-for", "x-real-ip"] {
-            let value = header_str(req.headers(), name);
-            if !value.is_empty() {
-                return value
-                    .split(',')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
+            let mut values = req.headers().get_all(name).iter();
+            let Some(value) = values.next() else { continue };
+            if values.next().is_none()
+                && let Ok(text) = value.to_str()
+                && let Ok(ip) = text.trim().parse::<IpAddr>()
+            {
+                return ip.to_canonical();
             }
+            break;
         }
     }
     req.extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|addr| addr.0.ip().to_string())
-        .unwrap_or_default()
+        .map(|addr| addr.0.ip().to_canonical())
+        .unwrap_or(Ipv4Addr::UNSPECIFIED.into())
 }
 
 pub struct RateLimiter {
@@ -42,38 +42,47 @@ pub struct RateLimiter {
     state: Mutex<Visitors>,
 }
 
+const VISITOR_CAPACITY: usize = 65_536;
+const WINDOW: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
 struct Visitors {
-    counts: HashMap<String, (Instant, i64)>,
-    last_cleanup: Instant,
+    counts: HashMap<IpAddr, i64>,
+    expires: VecDeque<(Instant, IpAddr)>,
 }
 
 impl RateLimiter {
     pub fn new(limit: i64) -> Self {
         Self {
             limit,
-            state: Mutex::new(Visitors {
-                counts: HashMap::new(),
-                last_cleanup: Instant::now(),
-            }),
+            state: Mutex::default(),
         }
     }
 
-    pub fn allow(&self, ip: String) -> bool {
+    pub fn allow(&self, ip: IpAddr) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        let window = Duration::from_secs(60);
-        if now.duration_since(state.last_cleanup) >= window * 2 {
-            state
-                .counts
-                .retain(|_, (start, _)| now.duration_since(*start) <= window * 2);
-            state.last_cleanup = now;
+        state.allow(ip, self.limit, Instant::now())
+    }
+}
+
+impl Visitors {
+    fn allow(&mut self, ip: IpAddr, limit: i64, now: Instant) -> bool {
+        while let Some(&(until, address)) = self.expires.front()
+            && until <= now
+        {
+            self.expires.pop_front();
+            self.counts.remove(&address);
         }
-        let (start, count) = state.counts.entry(ip).or_insert((now, 0));
-        if now.duration_since(*start) >= window {
-            *start = now;
-            *count = 0;
-        }
-        if *count >= self.limit {
+        let full = self.counts.len() >= VISITOR_CAPACITY;
+        let count = match self.counts.entry(ip) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(_) if full => return false,
+            Entry::Vacant(entry) => {
+                self.expires.push_back((now + WINDOW, ip));
+                entry.insert(0)
+            }
+        };
+        if *count >= limit {
             return false;
         }
         *count += 1;
@@ -199,6 +208,13 @@ pub fn cors(req: &Request, origins: &[String], public_url: &str) -> HeaderMap {
             "Accept",
             "Authorization",
             "Content-Type",
+            "Content-Range",
+            "X-Upload-Id",
+            "X-Upload-Filename",
+            "X-Upload-Content-Type",
+            "X-Upload-Created-At",
+            "X-Upload-Modified-At",
+            "X-Upload-Checksum",
             "X-Immich-Share-Key",
             "X-Immich-Share-Password",
             "X-IPP-Timeline",
@@ -258,7 +274,7 @@ pub fn security_headers(cfg: &crate::config::Config) -> HeaderMap {
     );
     if posthog.active() {
         let (api, assets) = posthog.origins();
-        script = format!("'self' {api} {assets} 'unsafe-inline'");
+        script = format!("'self' {api} {assets}");
         connect = format!("'self' {api} {assets}");
         images = format!("'self' data: blob: {api} {assets}");
     }
@@ -383,8 +399,99 @@ pub async fn compress(
 mod tests {
     use super::*;
     use async_compression::tokio::bufread::{DeflateDecoder, GzipDecoder};
-    use axum::{body::to_bytes, response::IntoResponse};
+    use axum::{
+        body::{Body, to_bytes},
+        response::IntoResponse,
+    };
     use tokio::io::{AsyncRead, AsyncReadExt};
+
+    #[test]
+    fn analytics_does_not_enable_inline_scripts() {
+        let mut cfg = crate::config::Config::default();
+        cfg.analytics.posthog.enabled = true;
+        cfg.analytics.posthog.api_key = "fixture".into();
+        let headers = security_headers(&cfg);
+        let script = headers[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .map(str::trim)
+            .find(|s| s.starts_with("script-src "))
+            .unwrap();
+        assert!(script.contains("posthog.com"));
+        assert!(!script.contains("unsafe-inline"));
+    }
+
+    #[test]
+    fn accepts_one_canonical_forwarded_address_only_from_a_trusted_proxy() {
+        let peer: SocketAddr = "127.0.0.1:1234".parse().unwrap();
+        let mut req = Request::new(Body::empty());
+        req.extensions_mut().insert(ConnectInfo(peer));
+        req.headers_mut()
+            .insert("x-real-ip", "2001:0db8::1".parse().unwrap());
+        assert_eq!(client_ip(&req, true).to_string(), "2001:db8::1");
+        req.headers_mut()
+            .insert("x-forwarded-for", "::ffff:192.0.2.1".parse().unwrap());
+        assert_eq!(client_ip(&req, false), peer.ip());
+        assert_eq!(client_ip(&req, true).to_string(), "192.0.2.1");
+        req.headers_mut()
+            .append("x-forwarded-for", "192.0.2.2".parse().unwrap());
+        assert_eq!(client_ip(&req, true), peer.ip());
+        for value in ["192.0.2.1, 192.0.2.2", "unknown", ""] {
+            req.headers_mut()
+                .insert("x-forwarded-for", value.parse().unwrap());
+            assert_eq!(client_ip(&req, true), peer.ip());
+        }
+    }
+
+    #[test]
+    fn visitor_table_rejects_new_ips_at_capacity_and_releases_expired_slots() {
+        let now = Instant::now();
+        let mut visitors = Visitors::default();
+        let ip = |i: usize| IpAddr::from(Ipv4Addr::from(i as u32));
+        for i in 0..VISITOR_CAPACITY {
+            assert!(visitors.allow(ip(i), 2, now));
+        }
+        assert!(!visitors.allow(ip(VISITOR_CAPACITY), 2, now));
+        assert!(visitors.allow(ip(0), 2, now));
+        assert!(!visitors.allow(ip(0), 2, now));
+        assert_eq!(visitors.expires.len(), VISITOR_CAPACITY);
+        assert!(visitors.allow(ip(VISITOR_CAPACITY), 2, now + WINDOW));
+        assert_eq!(visitors.counts.len(), 1);
+        assert_eq!(visitors.expires.len(), 1);
+    }
+
+    #[test]
+    fn chunk_preflight_requires_an_allowed_origin_and_known_headers() {
+        let headers = "content-range, x-upload-id, x-upload-filename, x-upload-content-type, x-upload-created-at, x-upload-modified-at, x-upload-checksum";
+        let origin = "https://gallery.example";
+        let preflight = |site: &str, requested: &str| {
+            let req = http::Request::builder()
+                .method(Method::OPTIONS)
+                .uri("/share/album/api/upload")
+                .header(header::ORIGIN, site)
+                .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(header::ACCESS_CONTROL_REQUEST_HEADERS, requested)
+                .body(Body::empty())
+                .unwrap();
+            cors(&req, &[origin.to_owned()], "")
+        };
+        let response = preflight(origin, headers);
+        assert_eq!(response[header::ACCESS_CONTROL_ALLOW_ORIGIN], origin);
+        assert_eq!(
+            response[header::ACCESS_CONTROL_ALLOW_HEADERS]
+                .to_str()
+                .unwrap()
+                .to_ascii_lowercase(),
+            headers
+        );
+        for denied in [
+            preflight("https://elsewhere.example", headers),
+            preflight(origin, "x-upload-id, x-unknown"),
+        ] {
+            assert!(!denied.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+        }
+    }
 
     #[tokio::test]
     async fn gzip_and_raw_deflate_decode_the_complete_response() {

@@ -1,24 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
-import { randomBytes } from 'node:crypto';
+import { expect, test, type Page, type Response } from '@playwright/test';
 import { shareApiPath } from './helpers/api';
 import { isIntegrationE2E, seed } from './helpers/env';
 import { openShareByKey } from './helpers/share';
-import { getUploadFixture } from './helpers/uploadFixtures';
-
-interface TestUploadFile {
-  name: string;
-  mimeType: string;
-  buffer: Buffer;
-}
-
-function uniquePngFile(name: string, padBytes = 16): TestUploadFile {
-  const fixture = getUploadFixture('long', 'png');
-  return {
-    name,
-    mimeType: fixture.mimeType,
-    buffer: Buffer.concat([fixture.buffer, randomBytes(padBytes)]),
-  };
-}
+import { browserUploadFile } from './helpers/uploadFixtures';
 
 async function openUploadModal(page: Page, shareKey: string) {
   await openShareByKey(page, shareKey);
@@ -44,7 +28,7 @@ test.describe('Upload pipeline', () => {
     });
 
     await openUploadModal(page, shareKey);
-    const files = [1, 2, 3, 4].map((i) => uniquePngFile(`happy-${i}.png`));
+    const files = [1, 2, 3, 4].map((i) => browserUploadFile(`happy-${i}`, 'png'));
     await page.locator('input[type="file"]').setInputFiles(files);
 
     await expect(tiles(page)).toHaveCount(4, { timeout: 2_000 });
@@ -60,11 +44,11 @@ test.describe('Upload pipeline', () => {
     const shareKey = seed.overrideOnKey();
     test.skip(!shareKey, 'OVERRIDE_ON_SHARE_KEY required');
 
-    const files = [1, 2, 3].map((i) => uniquePngFile(`dup-${i}.png`, 64 * 1024));
-    const uploadReplies: number[] = [];
+    const files = [1, 2, 3].map((i) => browserUploadFile(`dup-${i}`, 'png', 64 * 1024));
+    const uploadReplies: Response[] = [];
     page.on('response', (response) => {
       if (response.request().method() === 'POST' && /\/api\/assets$/.test(response.url())) {
-        uploadReplies.push(response.status());
+        uploadReplies.push(response);
       }
     });
 
@@ -72,14 +56,17 @@ test.describe('Upload pipeline', () => {
     const fileInput = page.locator('input[type="file"]');
     await fileInput.setInputFiles(files);
     await expect(tilesWithStatus(page, 'done')).toHaveCount(3, { timeout: 60_000 });
-    expect(uploadReplies).toEqual([201, 201, 201]);
+    expect(uploadReplies.map(reply => reply.status())).toEqual([201, 201, 201]);
 
     await page.getByText('Clear completed (3)').click();
     await fileInput.setInputFiles(files);
     await expect(tilesWithStatus(page, 'duplicate')).toHaveCount(3, { timeout: 60_000 });
     await expect(page.getByText('Duplicate file').first()).toBeVisible();
     await expect(page.getByTestId('upload-summary')).toHaveText('3 duplicates');
-    expect(uploadReplies).toEqual([201, 201, 201, 200, 200, 200]);
+    expect(uploadReplies.map(reply => reply.status())).toEqual([201, 201, 201, 200, 200, 200]);
+    for (const duplicate of uploadReplies.slice(files.length)) {
+      expect(await duplicate.json()).toEqual({ status: 'duplicate' });
+    }
   });
 
   test('offline pauses the queue without failures; online resumes it', async ({
@@ -108,7 +95,7 @@ test.describe('Upload pipeline', () => {
     await openUploadModal(page, shareKey);
     await page
       .locator('input[type="file"]')
-      .setInputFiles([uniquePngFile('offline-1.png'), uniquePngFile('offline-2.png')]);
+      .setInputFiles([browserUploadFile('offline-1', 'png'), browserUploadFile('offline-2', 'png')]);
 
     await expect
       .poll(() => heldCount, { message: 'both uploads should be in flight' })
@@ -133,19 +120,9 @@ test.describe('Upload pipeline', () => {
     const shareKey = seed.overrideOnKey();
     test.skip(!shareKey, 'OVERRIDE_ON_SHARE_KEY required');
 
-    const png = uniquePngFile('mixed.png');
-    const jpgFixture = getUploadFixture('long', 'jpg');
-    const heicFixture = getUploadFixture('long', 'heic');
-    const jpg = {
-      name: 'mixed.jpg',
-      mimeType: jpgFixture.mimeType,
-      buffer: Buffer.concat([jpgFixture.buffer, randomBytes(16)]),
-    };
-    const heic = {
-      name: 'mixed.heic',
-      mimeType: heicFixture.mimeType,
-      buffer: Buffer.concat([heicFixture.buffer, randomBytes(16)]),
-    };
+    const png = browserUploadFile('mixed', 'png');
+    const jpg = browserUploadFile('mixed', 'jpg');
+    const heic = browserUploadFile('mixed', 'heic');
 
     await openUploadModal(page, shareKey);
     await page.locator('input[type="file"]').setInputFiles([png, jpg, heic]);

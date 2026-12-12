@@ -1,20 +1,10 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { randomBytes } from 'node:crypto';
 import { isIntegrationE2E, seed } from './helpers/env';
 import { openShareByKey } from './helpers/share';
-import { getUploadFixture } from './helpers/uploadFixtures';
+import { browserUploadFile } from './helpers/uploadFixtures';
 
 const STALL_MS = 1_500;
 const RETRY_DELAYS_MS = '2000,2000';
-
-function uniquePngFile(name: string) {
-  const fixture = getUploadFixture('long', 'png');
-  return {
-    name,
-    mimeType: fixture.mimeType,
-    buffer: Buffer.concat([fixture.buffer, randomBytes(16)]),
-  };
-}
 
 async function openUploadModal(page: Page, shareKey: string) {
   await openShareByKey(page, shareKey);
@@ -56,7 +46,7 @@ test.describe('Upload resilience', () => {
     await openUploadModal(page, shareKey);
     await page
       .locator('input[type="file"]')
-      .setInputFiles([uniquePngFile('stall-first.png'), uniquePngFile('stall-second.png')]);
+      .setInputFiles([browserUploadFile('stall-first', 'png'), browserUploadFile('stall-second', 'png')]);
 
     await expect(page.getByTestId('upload-retrying')).toBeVisible({ timeout: 20_000 });
     await expect(page.getByTestId('upload-retrying')).toHaveText('Retrying (2/3)…');
@@ -89,7 +79,7 @@ test.describe('Upload resilience', () => {
     await openUploadModal(page, shareKey);
     await page
       .locator('input[type="file"]')
-      .setInputFiles([uniquePngFile('too-big.png'), uniquePngFile('fine.png')]);
+      .setInputFiles([browserUploadFile('too-big', 'png'), browserUploadFile('fine', 'png')]);
 
     await expect(page.getByText('Too large', { exact: true })).toBeVisible({ timeout: 20_000 });
     await expect(page.getByText(/File too large\. Maximum size/)).toHaveCount(0);

@@ -2,10 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -23,7 +20,10 @@ use super::{
     metadata::{Metadata, Range, valid_id},
 };
 
-use crate::share::{ShareOwner, ShareRef};
+use crate::{
+    quota::{DiskQuota, Reservation},
+    share::{ShareOwner, ShareRef},
+};
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(super) struct Key {
@@ -44,8 +44,7 @@ pub(super) struct Session {
     pub link_id: String,
     expires_at: Option<DateTime<FixedOffset>>,
     dir: PathBuf,
-    bytes: AtomicU64,
-    used: Arc<AtomicU64>,
+    reservations: Mutex<Vec<Reservation>>,
 }
 
 impl Session {
@@ -68,7 +67,6 @@ impl Drop for Session {
         if let Err(e) = fs::remove_dir_all(&self.dir) {
             eprintln!("Failed to clean up upload session: {e}");
         }
-        self.used.fetch_sub(self.bytes.load(Relaxed), Relaxed);
     }
 }
 
@@ -78,6 +76,7 @@ struct Live {
     writing: HashSet<u64>,
     last_write: Instant,
     cancel: watch::Sender<()>,
+    forwarding: bool,
 }
 
 pub(super) struct Spool {
@@ -87,7 +86,7 @@ pub(super) struct Spool {
     sessions: usize,
     per_share: usize,
     ttl: Duration,
-    used: Arc<AtomicU64>,
+    quota: DiskQuota,
     live: Mutex<HashMap<Key, Live>>,
 }
 
@@ -159,6 +158,7 @@ impl Spool {
         sessions: usize,
         per_share: usize,
         ttl: Duration,
+        quota: DiskQuota,
     ) -> io::Result<Arc<Self>> {
         if chunk_size == 0 || max_size < chunk_size || sessions == 0 || ttl.is_zero() {
             return Err(io::Error::other("Invalid upload spool limits"));
@@ -176,7 +176,7 @@ impl Spool {
             sessions,
             per_share,
             ttl,
-            used: Arc::default(),
+            quota: quota.limited(max_size.saturating_mul(sessions as u64)),
             live: Mutex::default(),
         }))
     }
@@ -187,7 +187,8 @@ impl Spool {
             .lock()
             .unwrap()
             .extract_if(|_, entry| {
-                entry.last_write.elapsed() >= self.ttl || entry.session.expired()
+                !entry.forwarding
+                    && (entry.last_write.elapsed() >= self.ttl || entry.session.expired())
             })
             .collect();
         drop(stale);
@@ -207,8 +208,7 @@ impl Spool {
             expires_at: start.expires_at,
             dir,
             chunk_size: self.chunk_size,
-            bytes: AtomicU64::default(),
-            used: self.used.clone(),
+            reservations: Mutex::default(),
         });
         Ok(Live {
             session,
@@ -216,15 +216,15 @@ impl Spool {
             writing: HashSet::new(),
             last_write: Instant::now(),
             cancel: watch::channel(()).0,
+            forwarding: false,
         })
     }
 
     pub fn begin(&self, key: Key, range: Range, start: Option<Start>) -> Result<Write<'_>, Fault> {
         let mut live = self.live.lock().unwrap();
-        if live
-            .get(&key)
-            .is_some_and(|entry| entry.last_write.elapsed() >= self.ttl || entry.session.expired())
-        {
+        if live.get(&key).is_some_and(|entry| {
+            !entry.forwarding && (entry.last_write.elapsed() >= self.ttl || entry.session.expired())
+        }) {
             live.remove(&key);
         }
         if !live.contains_key(&key) {
@@ -240,6 +240,12 @@ impl Spool {
             live.insert(key.clone(), self.create(start)?);
         }
         let entry = live.get_mut(&key).unwrap();
+        if entry.forwarding {
+            return Err(Fault::new(
+                StatusCode::CONFLICT,
+                "Upload is being forwarded",
+            ));
+        }
         if entry.session.expired() {
             live.remove(&key);
             return Err(Fault::missing());
@@ -260,14 +266,8 @@ impl Spool {
                 "This chunk is already being uploaded",
             ));
         }
-        let limit = self.max_size.saturating_mul(self.sessions as u64);
-        let has_space = self
-            .used
-            .fetch_update(Relaxed, Relaxed, |n| {
-                n.checked_add(range.length).filter(|v| *v <= limit)
-            })
-            .is_ok();
-        if !has_space && !entry.received.contains(&range.index) {
+        let reserved = self.quota.reserve(&self.root, range.length).ok();
+        if reserved.is_none() && !entry.received.contains(&range.index) {
             if entry.received.is_empty() && entry.writing.is_empty() {
                 live.remove(&key);
             }
@@ -276,7 +276,6 @@ impl Spool {
                 "Upload spool is full, try again shortly",
             ));
         }
-        let reserved = if has_space { range.length } else { 0 };
         entry.writing.insert(range.index);
         Ok(Write {
             spool: self,
@@ -297,7 +296,7 @@ pub(super) struct Write<'a> {
     range: Range,
     session: Arc<Session>,
     temp: PathBuf,
-    reserved: u64,
+    reserved: Option<Reservation>,
     cancel: watch::Receiver<()>,
     committed: bool,
 }
@@ -334,9 +333,49 @@ impl Destination {
     }
 }
 
-impl Write<'_> {
-    pub async fn receive(mut self, body: Body) -> Result<Option<Arc<Session>>, Fault> {
-        let mut dest = if self.reserved == 0 {
+pub(super) struct Forward<'a> {
+    pub session: Arc<Session>,
+    spool: &'a Spool,
+    key: Key,
+    cancel: watch::Receiver<()>,
+    retry: bool,
+}
+
+impl Forward<'_> {
+    pub async fn cancelled(&mut self) {
+        let _ = self.cancel.changed().await;
+    }
+
+    pub fn finish(mut self, status: StatusCode) {
+        self.retry = status.is_server_error()
+            || matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT
+            );
+    }
+}
+
+impl Drop for Forward<'_> {
+    fn drop(&mut self) {
+        let mut live = self.spool.live.lock().unwrap();
+        let Some(entry) = live
+            .get_mut(&self.key)
+            .filter(|entry| Arc::ptr_eq(&entry.session, &self.session))
+        else {
+            return;
+        };
+        if self.retry && self.session.count() > 1 && !self.session.expired() {
+            entry.forwarding = false;
+            entry.last_write = Instant::now();
+        } else {
+            live.remove(&self.key);
+        }
+    }
+}
+
+impl<'a> Write<'a> {
+    pub async fn receive(mut self, body: Body) -> Result<Option<Forward<'a>>, Fault> {
+        let mut dest = if self.reserved.is_none() {
             let existing = tokio::fs::File::open(self.session.chunk(self.range.index))
                 .await
                 .map_err(disk_error)?;
@@ -368,6 +407,9 @@ impl Write<'_> {
                 return Err(wrong_size());
             }
             dest.append(&bytes).await?;
+            if let Some(reservation) = &mut self.reserved {
+                reservation.written(bytes.len() as u64);
+            }
         }
         if size != self.range.length {
             return Err(wrong_size());
@@ -381,20 +423,28 @@ impl Write<'_> {
             .get_mut(&self.key)
             .filter(|e| Arc::ptr_eq(&e.session, &self.session) && !e.session.expired())
             .ok_or_else(Fault::missing)?;
-        if self.reserved > 0 {
+        if self.cancel.has_changed().unwrap_or(true) {
+            return Err(Fault::missing());
+        }
+        if let Some(reservation) = self.reserved.take() {
             fs::rename(&self.temp, self.session.chunk(self.range.index)).map_err(disk_error)?;
+            if entry.received.insert(self.range.index) {
+                self.session.reservations.lock().unwrap().push(reservation);
+            }
         }
         self.committed = true;
-        if entry.received.insert(self.range.index) {
-            self.session.bytes.fetch_add(self.reserved, Relaxed);
-        } else {
-            self.spool.used.fetch_sub(self.reserved, Relaxed);
-        }
         entry.writing.remove(&self.range.index);
         entry.last_write = Instant::now();
         if entry.received.len() as u64 == self.session.count() {
-            live.remove(&self.key);
-            return Ok(Some(self.session.clone()));
+            entry.forwarding = true;
+            entry.cancel.send_replace(());
+            return Ok(Some(Forward {
+                spool: self.spool,
+                session: self.session.clone(),
+                key: self.key.clone(),
+                cancel: entry.cancel.subscribe(),
+                retry: true,
+            }));
         }
         Ok(None)
     }
@@ -406,7 +456,6 @@ impl Drop for Write<'_> {
             return;
         }
         let _ = fs::remove_file(&self.temp);
-        self.spool.used.fetch_sub(self.reserved, Relaxed);
         let mut live = self.spool.live.lock().unwrap();
         if let Some(entry) = live
             .get_mut(&self.key)

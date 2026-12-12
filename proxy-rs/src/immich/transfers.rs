@@ -1,4 +1,4 @@
-use http::{HeaderMap, HeaderValue, StatusCode, header};
+use http::{HeaderMap, HeaderValue, header};
 use serde_json::json;
 
 use super::{ApiError, Operation, Upstream, UpstreamAccess};
@@ -38,11 +38,6 @@ pub(crate) enum Media {
     Video { range: Option<HeaderValue> },
 }
 
-pub(crate) enum UploadMode {
-    Direct,
-    Spooled,
-}
-
 impl Upstream {
     pub(crate) async fn media(
         &self,
@@ -79,14 +74,9 @@ impl Upstream {
         credentials: &UpstreamAccess,
         content_type: HeaderValue,
         body: reqwest::Body,
-        mode: UploadMode,
     ) -> Result<reqwest::Response, ApiError> {
-        let operation = match mode {
-            UploadMode::Direct => Operation::PostApi,
-            UploadMode::Spooled => Operation::Upload,
-        };
         self.request(
-            operation,
+            Operation::Upload,
             "/api/assets",
             credentials,
             &[],
@@ -101,14 +91,12 @@ impl Upstream {
         credentials: &UpstreamAccess,
         album: &str,
         id: &str,
-    ) {
-        if self.supports_login(credentials).await {
-            return;
-        }
-        let added = self
-            .request(
+    ) -> Result<(), ApiError> {
+        let path = format!("/api/albums/{album}/assets");
+        let add = || {
+            self.request(
                 Operation::PutApi,
-                &format!("/api/albums/{album}/assets"),
+                &path,
                 credentials,
                 &[],
                 HeaderMap::from_iter([(
@@ -117,12 +105,27 @@ impl Upstream {
                 )]),
                 Some(json!({"ids":[id]}).to_string().into()),
             )
-            .await;
-        match added {
-            Ok(response)
-                if response.status().is_success() || response.status() == StatusCode::FORBIDDEN => {
-            }
-            _ => eprintln!("Failed to add uploaded asset to album"),
+        };
+        let mut response = add().await?;
+        if response.status().is_server_error() {
+            drop(response);
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            response = add().await?;
         }
+        if !response.status().is_success() {
+            return Err(ApiError::Unavailable);
+        }
+        let bytes = response.bytes().await.map_err(|_| ApiError::Unavailable)?;
+        if !bytes.is_empty() {
+            let items: Vec<serde_json::Value> =
+                serde_json::from_slice(&bytes).map_err(|_| ApiError::Unavailable)?;
+            if items
+                .iter()
+                .any(|entry| entry["success"] != true && entry["error"] != "duplicate")
+            {
+                return Err(ApiError::Unavailable);
+            }
+        }
+        Ok(())
     }
 }

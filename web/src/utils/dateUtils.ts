@@ -98,9 +98,15 @@ export function formatDuration(duration: string): string {
 export function formatAlbumDateRange(assetList: Asset[]): string | null {
   if (assetList.length === 0) return null;
 
-  const dates = assetList.map(getAssetDate);
-  const oldest = new Date(Math.min(...dates.map((d) => d.getTime())));
-  const newest = new Date(Math.max(...dates.map((d) => d.getTime())));
+  let start = Infinity;
+  let end = -Infinity;
+  for (const asset of assetList) {
+    const time = getAssetDate(asset).getTime();
+    start = Math.min(start, time);
+    end = Math.max(end, time);
+  }
+  const oldest = new Date(start);
+  const newest = new Date(end);
 
   const formatMonthYear = (d: Date) =>
     d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });

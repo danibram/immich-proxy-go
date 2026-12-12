@@ -6,6 +6,8 @@ import type { Asset, SharedLink } from './types';
 export { ApiError, PasswordRequiredError, UploadStalledError } from './errors';
 export { isRetryableUploadError, uploadRetryDelaysMs } from '~/upload/transport';
 
+export const MAX_ZIP_ASSETS = 10_000;
+
 interface DownloadJobStatus {
   id: string;
   status: 'processing' | 'ready' | 'failed';
@@ -104,59 +106,34 @@ class ApiClient {
     return `${this.baseUrl}/assets/${assetId}/video/playback`;
   }
 
-  private async startDownloadJob(assetIds: string[]): Promise<string> {
+  private async startDownloadJob(assetIds: string[], signal?: AbortSignal): Promise<string> {
     const response = await this.request<{ jobId: string }>('/assets/download', {
       method: 'POST',
       body: JSON.stringify({ assetIds }),
+      signal,
     });
     return response.jobId;
   }
 
-  private async getDownloadJobStatus(jobId: string): Promise<DownloadJobStatus> {
-    return this.request<DownloadJobStatus>(`/download/jobs/${jobId}`);
+  private async getDownloadJobStatus(jobId: string, signal?: AbortSignal): Promise<DownloadJobStatus> {
+    return this.request<DownloadJobStatus>(`/download/jobs/${jobId}`, { signal });
   }
 
   private getDownloadJobUrl(jobId: string): string {
     return `${this.baseUrl}/download/jobs/${jobId}/file`;
   }
 
-  async fetchDownload(
-    url: string,
-    onProgress?: (receivedBytes: number, totalBytes: number) => void
-  ): Promise<{ blob: Blob; filename?: string }> {
-    const response = await fetch(url, { credentials: 'include' });
-    if (!response.ok) {
-      throw new ApiError(response.status, await response.text());
-    }
-    const filename = filenameFromContentDisposition(response.headers.get('Content-Disposition'));
-    if (!onProgress || !response.body || typeof TransformStream === 'undefined') {
-      return { blob: await response.blob(), filename };
-    }
-
-    const contentLength = Number(response.headers.get('Content-Length'));
-    const total = Number.isSafeInteger(contentLength) && contentLength > 0 && !response.headers.get('Content-Encoding')
-      ? contentLength
-      : 0;
-    let received = 0;
-    const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        received += chunk.byteLength;
-        onProgress(received, total);
-        controller.enqueue(chunk);
-      },
-    }));
-    return { blob: await new Response(body, { headers: response.headers }).blob(), filename };
-  }
-
   async downloadAsZip(
     assetIds: string[],
-    onProgress?: (progress: number, total: number, status: ZipPreparationStatus) => void
+    onProgress?: (progress: number, total: number, status: ZipPreparationStatus) => void,
+    signal?: AbortSignal,
   ): Promise<string> {
+    if (assetIds.length > MAX_ZIP_ASSETS) throw new ApiError(400, 'Too many items for one ZIP');
     onProgress?.(0, assetIds.length, 'starting');
-    const jobId = await this.startDownloadJob(assetIds);
+    const jobId = await this.startDownloadJob(assetIds, signal);
 
     while (true) {
-      const status = await this.getDownloadJobStatus(jobId);
+      const status = await this.getDownloadJobStatus(jobId, signal);
 
       if (status.status === 'processing') {
         onProgress?.(status.progress, status.total, 'processing');
@@ -192,19 +169,6 @@ class ApiClient {
     } catch {
     }
   }
-}
-
-function filenameFromContentDisposition(header: string | null): string | undefined {
-  if (!header) return undefined;
-  const star = header.match(/filename\*=(?:UTF-8'')?([^;]+)/i);
-  if (star) {
-    try {
-      return decodeURIComponent(star[1].replace(/^"|"$/g, ''));
-    } catch {
-    }
-  }
-  const plain = header.match(/filename="?([^";]+)"?/i);
-  return plain ? plain[1] : undefined;
 }
 
 export let api = new ApiClient('');

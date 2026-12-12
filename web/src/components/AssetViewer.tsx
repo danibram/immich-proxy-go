@@ -397,7 +397,7 @@ export default function AssetViewer() {
                   aria-label={t().viewer.download}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void saveUrl((demo ?? api).getOriginalUrl(assetId), current().originalFileName || assetId);
+                    saveUrl((demo ?? api).getOriginalUrl(assetId), current().originalFileName || assetId);
                   }}
                 >
                   <Download size={22} />

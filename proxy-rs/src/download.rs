@@ -5,13 +5,19 @@ mod serve;
 #[cfg(test)]
 mod tests;
 
+use crate::quota::{DiskQuota, Reservation};
 pub use jobs::Jobs;
 
 use crate::{
-    App, error, immich::model, json, share::Credentials, share::LinkOperation, valid_uuid,
+    App, error,
+    immich::{background, model},
+    json,
+    share::Credentials,
+    share::LinkOperation,
+    valid_uuid,
 };
 use axum::{body::to_bytes, extract::Request, response::Response};
-use http_body_util::LengthLimitError;
+use http_body_util::{BodyExt, LengthLimitError};
 use serde::Deserialize;
 use serde_json::Value;
 use std::error::Error as _;
@@ -43,12 +49,18 @@ fn requested_ids(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
     if ids.len() > MAX_ZIP_ASSETS {
         return Err("Too many assets requested for bulk download (max 10000)");
     }
-    ids.into_iter()
+    let ids = ids
+        .into_iter()
         .map(|id| {
             id.filter(|s| valid_uuid(s))
                 .ok_or("Invalid asset ID format")
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut seen = HashSet::with_capacity(ids.len());
+    if ids.iter().any(|id| !seen.insert(id)) {
+        return Err("Duplicate asset ID");
+    }
+    Ok(ids)
 }
 
 struct Selection {
@@ -60,7 +72,7 @@ struct Selection {
 }
 
 impl Selection {
-    async fn load(app: &App, c: &Credentials) -> Result<Self, Response> {
+    async fn load(app: &App, c: &Credentials, ids: &[String]) -> Result<Self, Response> {
         let access = app.authorize_link(c, LinkOperation::Download).await?;
         let link = access.link;
         let credentials = access.credentials;
@@ -74,7 +86,7 @@ impl Selection {
                 .ok_or_else(|| crate::immich::ApiError::Internal.response())?;
             let mut current = app
                 .upstream
-                .album(credentials.upstream(), id)
+                .album_selection(credentials.upstream(), id, ids)
                 .await
                 .map_err(|e| e.response())?;
             let members = current.assets.take();
@@ -141,7 +153,7 @@ pub async fn create(app: App, c: Credentials, req: Request) -> Response {
     let Ok(slot) = app.downloads.reserve() else {
         return error(429, "Too many active download jobs, try again later");
     };
-    let selection = match Selection::load(&app, &c).await {
+    let selection = match background(Selection::load(&app, &c, &ids)).await {
         Ok(selection) => selection,
         Err(response) => return response,
     };
@@ -149,16 +161,18 @@ pub async fn create(app: App, c: Credentials, req: Request) -> Response {
         return error(400, "One or more requested assets are unavailable");
     };
     let c = selection.credentials;
-    let id = app.downloads.create(
+    let Some(id) = app.downloads.create(
         &c,
         selection.share_id,
         selection.filename,
         ids,
         selection.access_until,
-    );
+    ) else {
+        return error(429, "Too many retained download jobs, try again later");
+    };
     let response = json(200, &serde_json::json!({"jobId": id}));
     tokio::spawn(async move {
-        let result = archive::build(&app, &c, &id, assets).await;
+        let result = background(archive::build(&app, &c, &id, assets)).await;
         app.downloads.finish(id, result, Duration::from_secs(600));
         drop(slot);
     });
@@ -170,7 +184,7 @@ async fn authorized_job(app: &App, c: &Credentials, id: &str) -> Result<jobs::Jo
         .downloads
         .lookup(id, c)
         .map_err(|(code, message)| error(code, message))?;
-    let selection = Selection::load(app, c).await?;
+    let selection = background(Selection::load(app, c, &job.asset_ids)).await?;
     if job.share_id.as_ref() != selection.share_id || !selection.contains_all(&job.asset_ids) {
         return Err(error(404, "Job not found"));
     }
@@ -192,5 +206,12 @@ pub async fn file(app: App, c: Credentials, req: Request, id: &str) -> Response 
     let jobs::State::Ready(path) = job.state else {
         return error(409, "Job not ready");
     };
-    serve::zip(&path, &job.filename, req).await
+    serve::zip(&path.path, &job.filename, req)
+        .await
+        .map(|body| {
+            axum::body::Body::new(body.map_err(move |err| {
+                let _keep_file_until_body_drops = &path;
+                err
+            }))
+        })
 }

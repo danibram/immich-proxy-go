@@ -14,6 +14,7 @@ security:
   rate_limit: 600
   password_rate_limit: 3
   max_upload_size: 25
+  chunked_upload_enabled: false
   allowed_origins:
     - "https://photos.example.com"
   enable_hsts: true

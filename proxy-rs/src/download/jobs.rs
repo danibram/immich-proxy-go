@@ -1,3 +1,4 @@
+use super::{DiskQuota, archive::Archive};
 use crate::share::{Credentials, ShareOwner, ShareRef};
 use chrono::{DateTime, FixedOffset, Utc};
 use digest::CtOutput;
@@ -5,7 +6,6 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex};
-use tempfile::TempPath;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 fn share_digest(share: &ShareRef) -> CtOutput<Sha256> {
@@ -19,7 +19,7 @@ fn share_digest(share: &ShareRef) -> CtOutput<Sha256> {
 #[derive(Clone)]
 pub(super) enum State {
     Processing,
-    Ready(Arc<TempPath>),
+    Ready(Arc<Archive>),
     Failed(&'static str),
 }
 
@@ -52,21 +52,30 @@ impl Job {
     }
 }
 
+const MAX_STORED_JOBS: usize = 128;
+
 pub struct Jobs {
+    pub(super) quota: DiskQuota,
+    pub(super) max_zip_size: u64,
     entries: Arc<Mutex<HashMap<String, Job>>>,
     slots: Option<Arc<Semaphore>>,
 }
 
 impl Jobs {
-    pub fn new(limit: i64) -> Self {
+    pub fn new(limit: i64, quota: DiskQuota, max_zip_size: u64) -> Self {
         let cap = usize::try_from(limit).unwrap_or(0);
         Self {
+            quota,
+            max_zip_size,
             entries: Arc::default(),
             slots: (cap > 0).then(|| Arc::new(Semaphore::new(cap.min(Semaphore::MAX_PERMITS)))),
         }
     }
 
     pub(super) fn reserve(&self) -> Result<Option<OwnedSemaphorePermit>, TryAcquireError> {
+        if self.entries.lock().unwrap().len() >= MAX_STORED_JOBS {
+            return Err(TryAcquireError::NoPermits);
+        }
         self.slots
             .as_ref()
             .map(|slots| slots.clone().try_acquire_owned())
@@ -80,8 +89,11 @@ impl Jobs {
         filename: String,
         asset_ids: Vec<String>,
         access_until: Option<DateTime<FixedOffset>>,
-    ) -> String {
+    ) -> Option<String> {
         let mut jobs = self.entries.lock().unwrap();
+        if jobs.len() >= MAX_STORED_JOBS {
+            return None;
+        }
         loop {
             let id = format!("{:032x}", rand::random::<u128>());
             if let Entry::Vacant(slot) = jobs.entry(id.clone()) {
@@ -95,7 +107,7 @@ impl Jobs {
                     progress: 0,
                     state: State::Processing,
                 });
-                return id;
+                return Some(id);
             }
         }
     }
@@ -109,7 +121,7 @@ impl Jobs {
     pub(super) fn finish(
         &self,
         id: String,
-        result: Result<TempPath, &'static str>,
+        result: Result<Archive, &'static str>,
         retention: std::time::Duration,
     ) {
         {

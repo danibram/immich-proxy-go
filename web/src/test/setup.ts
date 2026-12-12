@@ -1,5 +1,11 @@
 import '@testing-library/jest-dom/vitest';
 import { vi } from 'vitest';
+import type {} from 'vitest/jsdom';
+
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: jsdom.window.localStorage,
+});
 
 Object.defineProperty(window, 'matchMedia', {
   writable: true,

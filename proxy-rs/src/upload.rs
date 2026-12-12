@@ -23,7 +23,8 @@ use crate::{
     App,
     config::Config,
     error,
-    immich::UploadMode,
+    immich::background,
+    quota::DiskQuota,
     share::{Credentials, LinkOperation},
 };
 use metadata::{Metadata, Range, header, valid_id};
@@ -72,7 +73,7 @@ impl Drop for Store {
 }
 
 impl Store {
-    pub fn new(cfg: &Config) -> Self {
+    pub fn new(cfg: &Config, quota: DiskQuota) -> Self {
         let s = &cfg.security;
         let mut store = Self {
             spool: None,
@@ -93,6 +94,7 @@ impl Store {
             usize::try_from(s.max_upload_sessions).unwrap_or(0),
             s.max_upload_sessions_per_share.max(0) as usize,
             s.upload_session_ttl,
+            quota,
         ) {
             Ok(spool) => spool,
             Err(e) => {
@@ -162,6 +164,22 @@ fn session_key(c: &Credentials, id: &str) -> Key {
 }
 
 pub async fn direct(app: App, c: Credentials, req: Request) -> Response {
+    background(send_direct(app, c, req)).await
+}
+
+async fn send_direct(app: App, c: Credentials, req: Request) -> Response {
+    let configured = app.config.security.max_upload_bytes();
+    let maximum = if configured > 0 {
+        configured as u64
+    } else {
+        1024 * MIB
+    };
+    if header(req.headers(), "content-length")
+        .parse::<u64>()
+        .is_ok_and(|bytes| bytes > maximum)
+    {
+        return Fault::too_large(maximum / MIB).response();
+    }
     let access = match authorize(&app, &c).await {
         Ok(v) => v,
         Err(e) => return e,
@@ -181,12 +199,7 @@ pub async fn direct(app: App, c: Credentials, req: Request) -> Response {
         return error(415, metadata::INVALID_TYPE);
     }
     let content_type = req.headers()["content-type"].clone();
-    let configured = app.config.security.max_upload_bytes();
-    let mut remaining = if configured > 0 {
-        configured as u64
-    } else {
-        1024 * MIB
-    };
+    let mut remaining = maximum;
     let exceeded = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&exceeded);
     let stream = req.into_body().into_data_stream().map(move |frame| {
@@ -198,25 +211,24 @@ pub async fn direct(app: App, c: Credentials, req: Request) -> Response {
         remaining -= bytes.len() as u64;
         Ok(bytes)
     });
-    let upstream = app
-        .upstream
-        .upload(
-            access.c.upstream(),
-            content_type,
-            reqwest::Body::wrap_stream(stream),
-            UploadMode::Direct,
-        )
-        .await;
+    let response = forward::send(
+        &app,
+        access,
+        content_type,
+        reqwest::Body::wrap_stream(stream),
+    )
+    .await;
     if exceeded.load(Ordering::Relaxed) {
-        return Fault::too_large(app.config.security.max_upload_size).response();
+        return Fault::too_large(maximum / MIB).response();
     }
-    match upstream {
-        Ok(resp) => forward::relay(&app, &access, resp).await,
-        Err(_) => error(500, "Failed to upload asset"),
-    }
+    response
 }
 
-pub async fn chunk(app: App, mut c: Credentials, req: Request) -> Response {
+pub async fn chunk(app: App, c: Credentials, req: Request) -> Response {
+    background(send_chunk(app, c, req)).await
+}
+
+async fn send_chunk(app: App, mut c: Credentials, req: Request) -> Response {
     let Some(spool) = app.uploads.active() else {
         return Fault::missing().response();
     };
@@ -252,9 +264,16 @@ pub async fn chunk(app: App, mut c: Credentials, req: Request) -> Response {
         Err(e) => return e.response(),
     };
     match write.receive(req.into_body()).await {
-        Ok(Some(session)) => {
+        Ok(Some(mut transfer)) => {
             c.refresh_check();
-            forward::complete(&app, &c, session).await
+            let session = transfer.session.clone();
+            let response = tokio::select! {
+                biased;
+                _ = transfer.cancelled() => Fault::missing().response(),
+                response = forward::complete(&app, &c, session) => response,
+            };
+            transfer.finish(response.status());
+            response
         }
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => e.response(),

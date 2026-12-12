@@ -91,6 +91,7 @@ def main():
                                     group("static and CORS", lambda: cases.static(peer))
                                 cases.routes(peer, group, False)
                                 if name == "candidate":
+                                    group("transfer recovery", lambda: cases.transfer_recovery(peer))
                                     group("access log", lambda: cases.access_logs(peer, logs[name]))
                                 for case in (cases.read, cases.access, cases.media, cases.cache, cases.shell, cases.transfers, cases.chunks):
                                     group(case.__name__, lambda: case(peer))
@@ -113,6 +114,8 @@ def main():
                                 group("environment aliases", lambda: cases.aliases(peer))
                             elif prefix == "share":
                                 group("rate limits", lambda: cases.limited(peer))
+                                if name == "candidate":
+                                    group("thumbnail limit", lambda: cases.thumbnail_limit(peer))
 
                             group("fixture contract", lambda: cases.expect(peer.fixture.errors, []))
                         if len(peers) == 2 and profile == "open":
@@ -143,7 +146,7 @@ def main():
     for key, verdict in results.items():
         parity = "pending"
         deliberate_change = (
-            key[-1] in ("cookie exchange", "access log")
+            key[-1] in ("cookie exchange", "access log", "transfer recovery", "thumbnail limit")
             or (key[-1] == "session isolation" and args.legacy_reference_cookies)
             or (key[-1] in ("narrow facade", "bounded_zip", "local_chunks", "paged_gallery") and args.legacy_reference_facade)
         )

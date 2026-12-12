@@ -130,6 +130,9 @@ security:
   max_concurrent_download_jobs: 1
   upload_spool_dir: "{spool}"
   rate_limit: {2 if profile == "limited" else 1000}
+  # The open profile runs hundreds of independent cases against one fast local origin.
+  upstream_requests_per_second: {2000 if profile == "open" else 256}
+  thumbnail_rate_limit: {1 if profile == "limited" else 1800}
   password_rate_limit: {1 if profile == "limited" else 100}
 """)
         tmp = work / "tmp"

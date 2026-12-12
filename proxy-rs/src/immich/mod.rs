@@ -11,6 +11,8 @@ use http_body_util::BodyExt;
 use reqwest::{Body, Client, RequestBuilder};
 use serde_json::json;
 
+mod admission;
+pub(crate) use admission::background;
 mod authorization;
 pub(crate) mod model;
 mod timeline;
@@ -19,7 +21,7 @@ use crate::{error, share::ShareRef};
 use authorization::AccessChange;
 pub(crate) use authorization::{CheckedShare, RejectedShare, Revocation, UpstreamAccess};
 pub(crate) use timeline::valid_month;
-pub(crate) use transfers::{Media, ThumbnailSize, UploadMode};
+pub(crate) use transfers::{Media, ThumbnailSize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApiError {
@@ -28,6 +30,7 @@ pub enum ApiError {
     Link,
     Expired,
     Asset,
+    Busy,
     Unavailable,
     Internal,
 }
@@ -39,6 +42,13 @@ impl ApiError {
             Self::Forbidden => error(403, "Access denied"),
             Self::Link | Self::Expired => error(404, "Shared link not found or expired"),
             Self::Asset => error(404, "Asset not found"),
+            Self::Busy => {
+                let mut response = error(503, "Immich request capacity reached");
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+                response
+            }
             Self::Unavailable => error(502, "Unable to reach Immich upstream"),
             Self::Internal => error(500, "Internal server error"),
         }
@@ -73,7 +83,6 @@ impl ShareReadError {
 enum Operation {
     GetApi,
     GetMedia,
-    PostApi,
     PutApi,
     Upload,
 }
@@ -104,6 +113,7 @@ impl MediaAccess {
 }
 
 pub struct Upstream {
+    admission: admission::Admission,
     base: String,
     api_reads: Client,
     media_reads: Client,
@@ -146,6 +156,7 @@ impl Upstream {
     pub fn new(
         base: &str,
         media_redirect_origins: &[String],
+        limits: &crate::config::SecurityConfig,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let media_redirect_origins = media_redirect_origins
             .iter()
@@ -168,25 +179,18 @@ impl Upstream {
                 .connect_timeout(Duration::from_secs(10))
                 .pool_max_idle_per_host(16)
                 .referer(false)
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
         };
-        let reads = || client().redirect(reqwest::redirect::Policy::none());
-        let writes = client().redirect(reqwest::redirect::Policy::custom(|attempt| {
-            let previous = attempt.previous();
-            if previous.len() < MAX_REQUESTS_PER_CHAIN
-                && previous
-                    .first()
-                    .is_some_and(|url| url.origin() == attempt.url().origin())
-            {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }));
         Ok(Self {
+            admission: admission::Admission::new(
+                limits.max_concurrent_upstream_requests,
+                limits.upstream_requests_per_second,
+            ),
             base: base.trim_end_matches('/').to_owned(),
-            api_reads: reads().timeout(API_TIMEOUT).build()?,
-            media_reads: reads().read_timeout(Duration::from_secs(60)).build()?,
-            writes: writes.build()?,
+            api_reads: client().timeout(API_TIMEOUT).build()?,
+            media_reads: client().read_timeout(Duration::from_secs(60)).build()?,
+            writes: client().build()?,
             media_redirect_origins,
             login_support: Mutex::new(None),
         })
@@ -231,17 +235,21 @@ impl Upstream {
         &self,
         c: &UpstreamAccess,
         password: &str,
-    ) -> Result<reqwest::Response, reqwest::Error> {
-        self.builder(
-            &self.writes,
-            Method::POST,
-            "/api/shared-links/login",
-            &c.without_password(),
-        )
-        .timeout(API_TIMEOUT)
-        .json(&json!({"password":password}))
-        .send()
-        .await
+    ) -> Result<reqwest::Response, ApiError> {
+        let permit = self.admission.acquire().await?;
+        let response = self
+            .builder(
+                &self.writes,
+                Method::POST,
+                "/api/shared-links/login",
+                &c.without_password(),
+            )
+            .timeout(API_TIMEOUT)
+            .json(&json!({"password":password}))
+            .send()
+            .await
+            .map_err(|_| ApiError::Unavailable)?;
+        Ok(permit.hold(response))
     }
 
     async fn login_state(&self, c: &UpstreamAccess) -> Result<Login, ApiError> {
@@ -255,10 +263,7 @@ impl Upstream {
         &self,
         c: &UpstreamAccess,
     ) -> Result<(Login, Option<reqwest::Response>), ApiError> {
-        let response = self
-            .login(c, &c.password)
-            .await
-            .map_err(|_| ApiError::Unavailable)?;
+        let response = self.login(c, &c.password).await?;
         let mut state = Login::default();
         if response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS
         {
@@ -293,19 +298,21 @@ impl Upstream {
         Ok((state, None))
     }
 
-    async fn supports_login(&self, c: &UpstreamAccess) -> bool {
+    pub(crate) async fn supports_login(&self, c: &UpstreamAccess) -> Result<bool, ApiError> {
         if let Some((expires, value)) = *self.login_support.lock().unwrap()
             && Instant::now() < expires
         {
-            return value;
+            return Ok(value);
         }
-        let Ok(response) = self.login(c, "").await else {
-            return false;
-        };
+        let response = self.login(c, "").await?;
+        if response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS
+        {
+            return Err(ApiError::Unavailable);
+        }
         let supported = !matches!(response.status().as_u16(), 404 | 405);
         let ttl = if supported { HOUR } else { TEN_MINUTES };
         *self.login_support.lock().unwrap() = Some((Instant::now() + ttl, supported));
-        supported
+        Ok(supported)
     }
 
     async fn request(
@@ -335,14 +342,15 @@ impl Upstream {
         } else {
             c
         };
+        let permit = self.admission.acquire().await?;
         let (client, method) = match operation {
             Operation::GetApi => (&self.api_reads, Method::GET),
             Operation::GetMedia => (&self.media_reads, Method::GET),
-            Operation::PostApi | Operation::Upload => (&self.writes, Method::POST),
+            Operation::Upload => (&self.writes, Method::POST),
             Operation::PutApi => (&self.writes, Method::PUT),
         };
         let mut builder = self.builder(client, method, path, c);
-        if matches!(operation, Operation::PostApi | Operation::PutApi) {
+        if operation == Operation::PutApi {
             builder = builder.timeout(API_TIMEOUT);
         }
         for (k, v) in query {
@@ -352,7 +360,9 @@ impl Upstream {
         }
         if let Some(body) = body {
             if operation == Operation::Upload {
-                return Self::send_upload(builder.headers(headers), body).await;
+                return Self::send_upload(builder.headers(headers), body)
+                    .await
+                    .map(|response| permit.hold(response));
             }
             builder = builder.body(body);
         }
@@ -367,12 +377,10 @@ impl Upstream {
                     .map_err(|_| ApiError::Unavailable)
             }
         };
-        match operation {
-            Operation::Upload => send.await,
-            _ => tokio::time::timeout(API_TIMEOUT, send)
-                .await
-                .map_err(|_| ApiError::Unavailable)?,
-        }
+        let response = tokio::time::timeout(API_TIMEOUT, send)
+            .await
+            .map_err(|_| ApiError::Unavailable)??;
+        Ok(permit.hold(response))
     }
 
     async fn send_read(
@@ -424,6 +432,8 @@ impl Upstream {
             } else if let Some(range) = headers.get(header::RANGE) {
                 get = get.header(header::RANGE, range);
             }
+            drop(response);
+            self.admission.charge().await?;
             response = get.send().await.map_err(|_| ApiError::Unavailable)?;
         }
         Err(ApiError::Unavailable)
@@ -616,6 +626,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn upstream_capacity_is_held_until_media_is_consumed_or_cancelled() {
+        let api = origin(Router::new().route("/play", get(|| async { "media" }))).await;
+        let mut security = crate::config::Config::default().security;
+        security.max_concurrent_upstream_requests = 2;
+        let client = Upstream::new(&api, &[], &security).unwrap();
+        let creds = UpstreamAccess::new(ShareRef::Key("album".into()), String::new());
+        let read = || {
+            client.request(
+                Operation::GetMedia,
+                "/play",
+                &creds,
+                &[],
+                HeaderMap::new(),
+                None,
+            )
+        };
+        let first = background(read()).await.unwrap();
+        assert!(matches!(background(read()).await, Err(ApiError::Busy)));
+        let second = read().await.unwrap();
+        let rejected = read().await.unwrap_err().response();
+        assert_eq!(rejected.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(rejected.headers()[header::RETRY_AFTER], "1");
+        drop(first);
+        assert_eq!(
+            background(read()).await.unwrap().text().await.unwrap(),
+            "media"
+        );
+        assert_eq!(second.text().await.unwrap(), "media");
+        assert!(read().await.is_ok());
+    }
+
+    #[tokio::test]
     async fn media_redirect_preserves_range_and_scopes_credentials() {
         let storage = origin(Router::new().route(
             "/video",
@@ -673,12 +715,16 @@ mod tests {
                 ),
         )
         .await;
-        let client = Upstream::new(&api, &allowed).unwrap();
+        let client =
+            Upstream::new(&api, &allowed, &crate::config::Config::default().security).unwrap();
         let creds = UpstreamAccess::new(ShareRef::Key("album".into()), "fixture".into());
         let headers =
             HeaderMap::from_iter([(header::RANGE, HeaderValue::from_static("bytes=0-3"))]);
         for (upstream, operation) in [
-            (&Upstream::new(&api, &[]).unwrap(), Operation::GetMedia),
+            (
+                &Upstream::new(&api, &[], &crate::config::Config::default().security).unwrap(),
+                Operation::GetMedia,
+            ),
             (&client, Operation::GetApi),
         ] {
             assert!(matches!(
@@ -737,7 +783,8 @@ mod tests {
                 ),
         )
         .await;
-        let upstream = Upstream::new(&api, &allowed).unwrap();
+        let upstream =
+            Upstream::new(&api, &allowed, &crate::config::Config::default().security).unwrap();
         let creds = UpstreamAccess::new(ShareRef::Key("album".into()), String::new());
         for (remaining, expected) in [(7, Ok(StatusCode::OK)), (8, Err(ApiError::Unavailable))] {
             let result = upstream
@@ -792,7 +839,8 @@ mod tests {
                 }),
             ))
             .await;
-            let upstream = Upstream::new(&api, &[]).unwrap();
+            let upstream =
+                Upstream::new(&api, &[], &crate::config::Config::default().security).unwrap();
             let creds = UpstreamAccess::new(ShareRef::Key("album".into()), "old".into());
             let result = upstream.load(&creds).await;
             if retry {

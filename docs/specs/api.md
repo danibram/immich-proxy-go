@@ -188,8 +188,8 @@ GET /share/{key}/api/assets/{assetId}/thumbnail.jpg?size=preview
 The workhorse route — every image the visitor sees comes through here:
 grid tiles use `size=thumbnail` (small webp), viewer slides and posters use
 `size=preview` (~1440px jpeg), and zoom upgrades to `size=fullsize` when
-allowed. Not rate-limited (smooth scrolling needs bursts); authorization is
-verdict-cached per share.
+allowed. All sizes share `security.thumbnail_rate_limit` per IP. The proxy
+caches the authorization decision per share and credentials.
 
 **Response**: Image binary with appropriate `Content-Type`
 
@@ -276,7 +276,12 @@ assembled, so a ready ZIP always contains every requested file — a mid-way
 upstream failure fails the job instead of producing a silently incomplete
 archive. Jobs are cleaned up 10 minutes after completion;
 `security.max_concurrent_download_jobs` caps ZIP preparation and reserves a
-slot before reading the album from Immich.
+slot before reading the album from Immich. The proxy tracks at most 128 jobs
+at once, including completed jobs. Each selection must contain 2 to 10,000
+distinct asset IDs. When Immich provides monthly pages, the proxy stops reading
+as soon as it finds every selected asset. It repeats that check before delivery.
+The web app shows preparation progress, then hands the transfer to the browser.
+The browser reports transfer errors. The retry link reuses the prepared archive.
 
 #### Start Download Job
 
@@ -307,7 +312,7 @@ Content-Type: application/json
 - `400 Bad Request`: Invalid input or too many assets
 - `403 Forbidden`: Downloads disabled (proxy or shared link level)
 - `413 Content Too Large`: Request body exceeds 512 KiB
-- `429 Too Many Requests`: All ZIP slots are in use
+- `429 Too Many Requests`: The preparation or retained job limit was reached
 
 ---
 
@@ -436,8 +441,15 @@ an ambiguous failure is safe.
 - Immich's upload response for the chunk that completes it: the proxy verifies
   every chunk is present at its declared size, re-checks the SHA-1 when one was
   declared, checks current permissions and forwards the file to Immich.
-  The response is `201 created` or `200 {"status": "duplicate"}`. The spool is dropped on
-  every terminal outcome, success or failure.
+  The response is `201 created` or `200 {"status": "duplicate"}`. After `408`, `429` or `5xx` during forwarding,
+  a multi-chunk session keeps the chunks until retry, abort or expiry. Resend
+  the completing chunk with the same upload ID and bytes. A terminal result
+  releases the session. A duplicate response never includes the asset ID.
+
+For both upload endpoints, `409` with `File uploaded but could not be added to the album`
+means Immich v2 stored the file but the proxy could not confirm album membership.
+Check the album before retrying. Aborting stops pending work and cannot undo
+a write that Immich already accepted.
 
 ```
 DELETE /share/{key}/api/upload/{uploadId}
@@ -477,3 +489,4 @@ All errors return plain text body with appropriate HTTP status code:
 | 415 | Unsupported Media Type - Invalid file type |
 | 429 | Too Many Requests - Rate limited |
 | 500 | Internal Server Error |
+| 503 | Upstream capacity exhausted locally. Retry after the delay in `Retry-After` when present |

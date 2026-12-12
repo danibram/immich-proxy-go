@@ -17,6 +17,12 @@ options:
 
 security:
   rate_limit: 1000
+  thumbnail_rate_limit: 1800
+  upstream_requests_per_second: 256
+  max_concurrent_upstream_requests: 64
+  max_temp_size: 8192
+  max_zip_size: 2048
+  min_free_space: 1024
   password_rate_limit: 5
   max_upload_size: 100
 
