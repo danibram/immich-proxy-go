@@ -8,6 +8,8 @@ Ready-to-use configuration presets:
 
 The strict and read-only profiles disable chunked uploads and cap direct requests at 25 MiB. Disable `allowUpload` on the Immich link for a read-only gallery. All profiles assume a trusted reverse proxy that replaces client IP headers. Set `trust_proxy_headers: false` for direct access. See the [deployment guide](../../docs/specs/deployment.md).
 
+The strict profile limits sessions to one hour, rechecks media access on every request and omits passwords from upstream URLs. Verify that your Immich version supports header authentication or the login endpoint. This profile hides metadata and blocks downloads, full-size views and video playback. It checks upload signatures and accepts the gallery's multipart fields. See [upload validation](../../docs/specs/config.md#upload-validation-and-storage) for compatibility limits.
+
 ## Quick Use
 
 From repo root:

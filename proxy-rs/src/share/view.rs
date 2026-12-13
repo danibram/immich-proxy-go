@@ -1,4 +1,4 @@
-use super::{LinkPolicy, policy::LinkPermissions};
+use super::{AccessPolicy, policy::LinkPermissions};
 use crate::{
     config::OptionsConfig,
     immich::model::{Album, Asset, SharedLink},
@@ -14,14 +14,14 @@ impl SharedLink {
         (self.is_album() && !id.is_empty()).then_some(id)
     }
 
-    pub(super) fn policy(&self, options: &OptionsConfig) -> LinkPolicy {
+    pub(super) fn policy(&self, options: &OptionsConfig) -> AccessPolicy {
         let permissions = LinkPermissions {
             download: self.allow_download,
             upload: self.allow_upload,
             metadata: self.show_metadata,
             expiry: self.expiry,
         };
-        LinkPolicy::new(permissions, options)
+        AccessPolicy::new(permissions, options)
     }
 }
 
@@ -49,7 +49,7 @@ impl Asset {
     }
 }
 
-impl LinkPolicy {
+impl AccessPolicy {
     pub(super) fn public_view(self, mut link: SharedLink) -> SharedLink {
         link.zoom_quality = if self.fullsize() {
             "fullsize"
@@ -57,10 +57,10 @@ impl LinkPolicy {
             "preview"
         }
         .into();
-        link.show_metadata = self.show_metadata;
+        link.show_metadata = self.privacy.show_metadata;
         link.allow_download = self.download();
         link.allow_upload = self.authorize(super::LinkOperation::Upload).is_ok();
-        link.download_quality = self.download_quality.into();
+        link.download_quality = self.privacy.download_quality.into();
         self.filter_assets(link.assets.get_or_insert_with(Vec::new));
         if let Some(album) = &mut link.album {
             self.filter_assets(album.assets.get_or_insert_with(Vec::new));
@@ -76,7 +76,7 @@ impl LinkPolicy {
         if !asset.visible() {
             return false;
         }
-        if !self.show_metadata {
+        if !self.privacy.show_metadata {
             asset.hide_metadata();
         }
         true

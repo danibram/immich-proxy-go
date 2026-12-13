@@ -121,8 +121,18 @@ fn chunk_file(name: &str) -> bool {
 
 fn prepare(root: &Path) -> io::Result<()> {
     private_dir(root, true)?;
-    if !fs::symlink_metadata(root)?.is_dir() {
+    let metadata = fs::symlink_metadata(root)?;
+    if !metadata.is_dir() {
         return Err(io::Error::other("Upload spool must be a directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+            return Err(io::Error::other(
+                "Upload spool must belong to the proxy user and deny group and public writes",
+            ));
+        }
     }
     let mut stale = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -158,11 +168,7 @@ impl Spool {
             return Err(io::Error::other("Invalid upload spool limits"));
         }
         prepare(&root)?;
-        let per_share = if per_share == 0 {
-            sessions / 2 + 1
-        } else {
-            per_share
-        };
+        let per_share = crate::transfer::TransferPolicy::upload_slots(sessions, per_share);
         Ok(Arc::new(Self {
             root,
             chunk_size,

@@ -55,7 +55,8 @@ def link_details(f, value, share):
 
 
 class Fixture(ThreadingHTTPServer):
-    def __init__(self, version):
+    def __init__(self, version, header_only=False):
+        self.header_only = header_only
         super().__init__(("127.0.0.1", 0), Handler)
         self.version = version
         self.hits = Counter()
@@ -117,8 +118,10 @@ class Handler(BaseHTTPRequestHandler):
         prefix, _, share = value.partition("-")
         if prefix != kind or self.headers.get(f"x-immich-share-{kind}") != value:
             raise ValueError(f"{path.path} did not receive matching share query and header")
-        password = q.get("password", "")
-        if self.headers.get("x-immich-share-password", "") != password:
+        password = self.headers.get("x-immich-share-password", "")
+        if f.header_only and "password" in q:
+            raise ValueError("Unexpected password in request URL")
+        if not f.header_only and password != q.get("password", ""):
             raise ValueError("Password query and header differ")
         path = path.path
         with f.lock:

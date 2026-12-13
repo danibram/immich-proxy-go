@@ -8,6 +8,7 @@ mod serve;
 mod tests;
 
 use crate::quota::{DiskQuota, Reservation};
+use crate::transfer::DownloadPermit;
 pub use jobs::Jobs;
 pub(crate) use original::original;
 
@@ -64,7 +65,26 @@ fn requested_ids(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
     Ok(ids)
 }
 
+fn reserve_download(
+    app: &App,
+    access: &crate::share::AuthorizedLink,
+) -> Result<DownloadPermit, Response> {
+    app.transfers
+        .download(&access.link.id, access.credentials.share())
+        .ok_or_else(|| error(429, "Too many active downloads for this share"))
+}
+
+fn hold_until_sent(response: Response, guard: impl Send + Sync + 'static) -> Response {
+    response.map(|body| {
+        axum::body::Body::new(body.map_err(move |err| {
+            let _keep_alive = &guard;
+            err
+        }))
+    })
+}
+
 struct Selection {
+    permit: DownloadPermit,
     share_id: String,
     filename: String,
     assets: Vec<model::Asset>,
@@ -75,6 +95,7 @@ struct Selection {
 impl Selection {
     async fn load(app: &App, c: &Credentials, ids: &[String]) -> Result<Self, Response> {
         let access = app.authorize_link(c, LinkOperation::Download).await?;
+        let permit = reserve_download(app, &access)?;
         let link = access.link;
         let credentials = access.credentials;
         let (album, members) = if link.is_album() {
@@ -92,6 +113,7 @@ impl Selection {
             (link.album, link.assets)
         };
         Ok(Self {
+            permit,
             share_id: link.id,
             filename: names::archive_name(album.as_ref().map_or("", |a| &a.album_name)),
             credentials,
@@ -170,12 +192,16 @@ pub async fn create(app: App, c: Credentials, req: Request) -> Response {
     tokio::spawn(async move {
         let result = background(archive::build(&app, &c, &id, assets)).await;
         app.downloads.finish(id, result, Duration::from_secs(600));
-        drop(slot);
+        drop((slot, selection.permit));
     });
     response
 }
 
-async fn authorized_job(app: &App, c: &Credentials, id: &str) -> Result<jobs::Job, Response> {
+async fn authorized_job(
+    app: &App,
+    c: &Credentials,
+    id: &str,
+) -> Result<(jobs::Job, DownloadPermit), Response> {
     let job = app
         .downloads
         .for_delivery(id, c)
@@ -184,7 +210,7 @@ async fn authorized_job(app: &App, c: &Credentials, id: &str) -> Result<jobs::Jo
     if job.share_id.as_ref() != selection.share_id || !selection.contains_all(&job.asset_ids) {
         return Err(error(404, "Job not found"));
     }
-    Ok(job)
+    Ok((job, selection.permit))
 }
 
 pub async fn status(app: App, c: Credentials, id: &str) -> Response {
@@ -195,19 +221,13 @@ pub async fn status(app: App, c: Credentials, id: &str) -> Response {
 }
 
 pub async fn file(app: App, c: Credentials, req: Request, id: &str) -> Response {
-    let job = match authorized_job(&app, &c, id).await {
+    let (job, permit) = match authorized_job(&app, &c, id).await {
         Ok(job) => job,
         Err(response) => return response,
     };
     let jobs::State::Ready(path) = job.state else {
         return error(409, "Job not ready");
     };
-    serve::zip(&path.path, &job.filename, req)
-        .await
-        .map(|body| {
-            axum::body::Body::new(body.map_err(move |err| {
-                let _keep_file_until_body_drops = &path;
-                err
-            }))
-        })
+    let response = serve::zip(&path.path, &job.filename, req).await;
+    hold_until_sent(response, (path, permit))
 }

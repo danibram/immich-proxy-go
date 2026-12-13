@@ -7,18 +7,16 @@ use crate::{
     share::{Credentials, LinkOperation, valid_asset_id},
 };
 
-fn thumbnail_cache(app: &App, c: &Credentials) -> Option<String> {
-    let opts = &app.config.options;
-    if c.upstream().password().is_empty() {
-        (opts.share_media_cache_ttl > 0)
-            .then(|| format!("public, max-age={}", opts.share_media_cache_ttl))
-    } else {
-        let ttl = opts.protected_media_cache_ttl.max(0) as u64;
-        let ttl = c
-            .session_remaining()
-            .map_or(ttl, |remaining| ttl.min(remaining.as_secs()));
-        (ttl > 0).then(|| format!("private, max-age={ttl}"))
-    }
+fn thumbnail_cache(app: &App, c: &Credentials, deadline: std::time::Instant) -> Option<String> {
+    let protected = !c.upstream().password().is_empty();
+    let ttl = super::privacy::PrivacyPolicy::cache_seconds(
+        &app.config.options,
+        protected,
+        c.session_remaining(),
+        deadline.saturating_duration_since(std::time::Instant::now()),
+    );
+    let scope = if protected { "private" } else { "public" };
+    (ttl > 0).then(|| format!("{scope}, max-age={ttl}"))
 }
 
 pub async fn thumbnail(app: App, c: Credentials, req: Request, id: &str, ext: &str) -> Response {
@@ -36,14 +34,14 @@ pub async fn thumbnail(app: App, c: Credentials, req: Request, id: &str, ext: &s
         return error(400, "Invalid size parameter");
     };
     let fullsize = size == ThumbnailSize::Fullsize;
-    let credentials = if fullsize {
+    let (credentials, deadline) = if fullsize {
         match app.authorize_link(&c, LinkOperation::Fullsize).await {
-            Ok(access) => access.credentials.into_upstream(),
+            Ok(access) => (access.credentials.into_upstream(), None),
             Err(response) => return response,
         }
     } else {
         match app.authorize_preview(&c).await {
-            Ok(access) => access,
+            Ok((credentials, deadline)) => (credentials, Some(deadline)),
             Err(err) => return err.response(),
         }
     };
@@ -53,14 +51,14 @@ pub async fn thumbnail(app: App, c: Credentials, req: Request, id: &str, ext: &s
         .await
     {
         Ok(resp) => {
-            let cache = (!fullsize).then(|| thumbnail_cache(&app, &c)).flatten();
+            let cache = deadline.and_then(|end| thumbnail_cache(&app, &c, end));
             passthrough(resp, cache)
         }
         Err(err) => err.response(),
     }
 }
 
-fn raw_asset(link: &SharedLink, policy: super::LinkPolicy) -> (&str, ThumbnailSize) {
+fn raw_asset(link: &SharedLink, policy: super::AccessPolicy) -> (&str, ThumbnailSize) {
     let assets = link.assets.as_deref().unwrap_or_default();
     if link.r#type == "INDIVIDUAL"
         && let [asset] = assets
@@ -103,7 +101,12 @@ pub async fn raw(app: App, c: Credentials) -> Response {
                 let cache = if size == ThumbnailSize::Fullsize {
                     None
                 } else {
-                    thumbnail_cache(&app, &c)
+                    let ttl = access
+                        .link
+                        .expiry
+                        .remaining(app.media_limit(&c))
+                        .unwrap_or_default();
+                    thumbnail_cache(&app, &c, c.started + ttl)
                 };
                 passthrough(resp, cache)
             }
@@ -116,9 +119,16 @@ pub async fn video(app: App, c: Credentials, req: Request, id: &str) -> Response
     if !valid_asset_id(id) {
         return error(400, "Invalid asset ID format");
     }
-    let credentials = match app.authorize_preview(&c).await {
-        Ok(access) => access,
-        Err(err) => return err.response(),
+    let credentials = if app.config.options.require_metadata_for_files {
+        match app.authorize_link(&c, LinkOperation::Playback).await {
+            Ok(access) => access.credentials.into_upstream(),
+            Err(response) => return response,
+        }
+    } else {
+        match app.authorize_preview(&c).await {
+            Ok((credentials, _)) => credentials,
+            Err(err) => return err.response(),
+        }
     };
     let range = req.headers().get(header::RANGE).cloned();
     match app

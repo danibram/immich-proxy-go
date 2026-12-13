@@ -8,11 +8,19 @@ proxy:
 options:
   allow_download: false
   show_metadata: false
+  require_metadata_for_files: true
+  share_media_cache_ttl: 0
+  protected_media_cache_ttl: 0
   cache_ttl: 3600
 
 security:
   rate_limit: 600
   password_rate_limit: 3
+  session_ttl_seconds: 3600
+  media_grant_ttl_seconds: 0
+  protected_media_grant_ttl_seconds: 0
+  legacy_password_query: false
+  validate_upload_content: true
   max_upload_size: 25
   chunked_upload_enabled: false
   allowed_origins:
@@ -22,3 +30,4 @@ security:
   trust_proxy_headers: true
   force_secure_cookies: true
   max_concurrent_download_jobs: 1
+  max_concurrent_downloads_per_share: 1

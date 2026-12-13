@@ -7,6 +7,7 @@ mod request_log;
 mod server;
 mod share;
 mod static_files;
+mod transfer;
 mod upload;
 
 use server::response::{error, json};
@@ -20,6 +21,7 @@ pub struct AppState {
     pub web_dir: PathBuf,
     pub upstream: immich::Upstream,
     pub uploads: upload::Store,
+    transfers: transfer::TransferPolicy,
     pub downloads: download::Jobs,
 }
 
@@ -43,6 +45,7 @@ impl AppState {
             mib(limits.max_zip_size),
         );
         Ok(Arc::new(Self {
+            transfers: transfer::TransferPolicy::new(limits.max_concurrent_downloads_per_share),
             config,
             web_dir,
             upstream,

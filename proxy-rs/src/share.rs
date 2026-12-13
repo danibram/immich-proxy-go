@@ -4,13 +4,14 @@ mod grants;
 pub(crate) mod media;
 pub(crate) mod og;
 mod policy;
+mod privacy;
 pub(crate) mod read;
 mod sessions;
 mod view;
 
 pub(crate) use credentials::{Credentials, ShareOwner, ShareRef};
 pub(crate) use expiry::LinkExpiry;
-use policy::LinkPolicy;
+use policy::AccessPolicy;
 pub(crate) use policy::{Denial, LinkOperation};
 
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ use crate::{
     },
 };
 use axum::{http::HeaderValue, response::Response};
-use grants::{GrantCheck, MEDIA_GRANT_TTL, MediaGrants};
+use grants::{GrantCheck, MediaGrants};
 use sessions::{MAX_AGE, Sessions, StartError};
 
 pub(crate) fn valid_asset_id(id: &str) -> bool {
@@ -33,7 +34,7 @@ pub(crate) fn valid_asset_id(id: &str) -> bool {
 pub(crate) struct AuthorizedLink {
     pub(crate) link: SharedLink,
     pub(crate) credentials: Credentials,
-    policy: LinkPolicy,
+    policy: AccessPolicy,
 }
 
 #[derive(Default)]
@@ -82,6 +83,10 @@ impl ShareAccess {
 }
 
 impl AppState {
+    fn media_limit(&self, c: &Credentials) -> Duration {
+        AccessPolicy::media_limit(&self.config.security, !c.upstream().password().is_empty())
+    }
+
     pub(crate) async fn authorize_link(
         &self,
         credentials: &Credentials,
@@ -97,7 +102,7 @@ impl AppState {
             .share_access
             .reconcile(credentials, &check, outcome, |link| {
                 let ttl = if operation == LinkOperation::Gallery {
-                    link.expiry.remaining(MEDIA_GRANT_TTL)
+                    link.expiry.remaining(self.media_limit(credentials))
                 } else {
                     None
                 };
@@ -127,7 +132,7 @@ impl AppState {
             .reconcile(credentials, &check, outcome, |access| {
                 access
                     .expiry
-                    .remaining(MEDIA_GRANT_TTL)
+                    .remaining(self.media_limit(credentials))
                     .map(Some)
                     .ok_or(ApiError::Link)
             })
@@ -136,17 +141,21 @@ impl AppState {
     async fn authorize_preview(
         &self,
         credentials: &Credentials,
-    ) -> Result<UpstreamAccess, ApiError> {
-        if self
+    ) -> Result<(UpstreamAccess, Instant), ApiError> {
+        if let Some(deadline) = self
             .share_access
             .grants
-            .lookup(credentials.upstream(), Instant::now())
+            .deadline(credentials.upstream(), Instant::now())
         {
-            return Ok(credentials.upstream().clone());
+            return Ok((credentials.upstream().clone(), deadline));
         }
-        self.check_media_access(credentials)
-            .await
-            .map(|access| access.credentials)
+        let access = self.check_media_access(credentials).await?;
+        let ttl = access
+            .resource
+            .expiry
+            .remaining(self.media_limit(credentials))
+            .ok_or(ApiError::Link)?;
+        Ok((access.credentials, credentials.started + ttl))
     }
 
     async fn sign_in(
@@ -167,7 +176,7 @@ impl AppState {
         let lifetime = checked
             .resource
             .expiry
-            .remaining(MAX_AGE)
+            .remaining(Duration::from_secs(self.config.security.session_ttl_seconds).min(MAX_AGE))
             .ok_or_else(|| error(410, "Shared link has expired"))?;
         if checked.credentials.password().is_empty() {
             return Ok(None);

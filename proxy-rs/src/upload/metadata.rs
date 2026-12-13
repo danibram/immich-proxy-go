@@ -87,7 +87,7 @@ pub(super) struct Metadata {
     pub modified: String,
 }
 
-fn filename(value: &str) -> Option<&str> {
+pub(super) fn filename(value: &str) -> Option<&str> {
     let name = value
         .trim()
         .trim_end_matches(['/', '\\'])

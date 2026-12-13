@@ -979,3 +979,23 @@ async fn zip_charges_staging_output_and_open_responses_against_storage_limits() 
     drop(response);
     assert_eq!(quota.used(), 0);
 }
+
+#[tokio::test]
+async fn an_open_original_holds_a_slot_for_the_same_immich_link_until_cancelled() {
+    let router = Router::new()
+        .route(
+            "/api/shared-links/me",
+            get(|| async {
+                Json(json!({"id":"shared-id", "type":"INDIVIDUAL","allowDownload":true}))
+            }),
+        )
+        .route("/api/assets/{id}/original", get(|| async { "file" }));
+    let mut app = fixture(router, "original", true).await;
+    Arc::get_mut(&mut app).unwrap().transfers = crate::transfer::TransferPolicy::new(1);
+    let response = original(app.clone(), credentials("album"), ONE).await;
+    assert_eq!(response.status(), 200);
+    let blocked = create(app.clone(), credentials("alias"), selection(&[ONE, TWO])).await;
+    assert_eq!(blocked.status(), 429);
+    drop(response);
+    assert_eq!(original(app, credentials("alias"), ONE).await.status(), 200);
+}

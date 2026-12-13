@@ -25,6 +25,10 @@ async fn download_original(app: App, c: Credentials, id: &str) -> Response {
         Ok(link) => link,
         Err(response) => return response,
     };
+    let permit = match super::reserve_download(&app, &access) {
+        Ok(permit) => permit,
+        Err(response) => return response,
+    };
     let creds = access.credentials.upstream();
     let quality = app.config.options.download_quality();
     let mut converted = None;
@@ -69,7 +73,7 @@ async fn download_original(app: App, c: Credentials, id: &str) -> Response {
             HeaderValue::from_str(&value).unwrap_or(HeaderValue::from_static("attachment")),
         );
     }
-    passthrough(response, None)
+    super::hold_until_sent(passthrough(response, None), permit)
 }
 
 #[cfg(test)]

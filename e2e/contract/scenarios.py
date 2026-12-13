@@ -649,3 +649,30 @@ def thumbnail_limit(r):
     reply = r.call("thumbnail rejected", "GET", r.base("open") + THUMBNAIL, 429)
     expect(reply.headers["retry-after"], "60")
     expect(r.fixture.hits, before)
+
+
+def security(r):
+    base = r.base("open")
+    info = r.call("private listing", "GET", base + ME, 200).json()
+    expect((info["allowDownload"], info["showMetadata"], info["zoomQuality"]), (False, False, "preview"))
+    r.call("hidden metadata original", "GET", base + DETAIL + "/original", 403)
+    r.call("hidden metadata ZIP", "POST", base + BULK, 403, FILES)
+    r.call("hidden metadata zoom", "GET", base + THUMBNAIL + "?size=fullsize", 403)
+    r.call("hidden metadata video", "GET", base + f"/api/assets/{VIDEO}/video/playback", 403)
+    expect(r.call("preview embed", "GET", r.base("single") + "/raw", 200).body, THUMB["preview"])
+    r.call("invalid upload signature", "POST", base + ASSETS, 415, b"wrong type", FORM)
+    preview = r.call("limited public cache", "GET", base + THUMBNAIL, 200)
+    age = int(preview.headers["cache-control"].removeprefix("public, max-age="))
+    expect(0 < age <= 10, True)
+
+    base = r.base("locked")
+    login = r.call("short session", "POST", base + ME + "/password", 200, {"password": PASSWORD})
+    cookie = SimpleCookie(login.headers["set-cookie"])["immich-share-session"]
+    expect(cookie["max-age"], "45")
+    headers = {"Cookie": f"{cookie.key}={cookie.value}"}
+    key = r.kind + "-locked", ME
+    for index in range(2):
+        before = r.fixture.hits[key]
+        thumb = r.call(f"revalidate {index}", "GET", base + THUMBNAIL, 200, headers=headers)
+        expect("no-store" in thumb.headers["cache-control"], True)
+        expect(r.fixture.hits[key] > before, True)

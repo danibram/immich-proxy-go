@@ -84,6 +84,7 @@ pub(crate) struct MediaAccess {
 pub struct Upstream {
     admission: admission::Admission,
     base: String,
+    legacy_password_query: bool,
     api_reads: Client,
     media_reads: Client,
     media_redirect_origins: HashSet<url::Origin>,
@@ -157,6 +158,7 @@ impl Upstream {
                 limits.upstream_requests_per_second,
             ),
             base: base.trim_end_matches('/').to_owned(),
+            legacy_password_query: limits.legacy_password_query,
             api_reads: client().timeout(API_TIMEOUT).build()?,
             media_reads: client().read_timeout(Duration::from_secs(60)).build()?,
             writes: client().build()?,
@@ -180,7 +182,7 @@ impl Upstream {
         let mut builder = client
             .request(method, format!("{}{path}", self.base))
             .query(&[(param, c.share.value())]);
-        if !c.password.is_empty() {
+        if self.legacy_password_query && !c.password.is_empty() {
             builder = builder.query(&[("password", &c.password)]);
         }
         Self::with_share_headers(builder, c)
@@ -580,6 +582,29 @@ impl Upstream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn header_only_authentication_omits_password_from_immich_url() {
+        let mut security = crate::config::Config::default().security;
+        security.legacy_password_query = false;
+        let upstream = Upstream::new("http://localhost", &[], &security).unwrap();
+        let access = UpstreamAccess::new(ShareRef::Key("link".into()), "test-password".into());
+        let request = upstream
+            .builder(
+                &upstream.api_reads,
+                Method::GET,
+                "/api/shared-links/me",
+                &access,
+            )
+            .build()
+            .unwrap();
+        assert_eq!(request.url().query(), Some("key=link"));
+        assert_eq!(
+            request.headers()["x-immich-share-password"],
+            "test-password"
+        );
+    }
+
     use axum::{
         Router,
         extract::Path,

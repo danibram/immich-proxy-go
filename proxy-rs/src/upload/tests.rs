@@ -142,7 +142,7 @@ async fn checksums_and_disk_sizes_are_checked_before_forwarding() {
             .await
             .unwrap()
             .unwrap();
-        let verdict = forward::verify(&session.session).await;
+        let verdict = forward::verify(&session.session, false).await;
         if checksum == MISS {
             assert_eq!(verdict.unwrap_err().0, StatusCode::UNPROCESSABLE_ENTITY);
         } else {
@@ -150,7 +150,10 @@ async fn checksums_and_disk_sizes_are_checked_before_forwarding() {
         }
         fs::write(session.session.chunk(1), []).unwrap();
         assert_eq!(
-            forward::verify(&session.session).await.unwrap_err().0,
+            forward::verify(&session.session, false)
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::BAD_REQUEST
         );
         session.finish(StatusCode::BAD_REQUEST);
@@ -776,4 +779,87 @@ async fn album_capability_failure_and_abort_stop_the_forward_before_uploading() 
     assert_eq!(response.status(), 404);
     assert!(mock.uploads.lock().unwrap().is_empty());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_writable_spool_disables_chunked_uploads() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o770)).unwrap();
+    let mut config = Config::default();
+    config.security.upload_spool_dir = dir.path().to_str().unwrap().into();
+    assert!(!Store::new(&config, DiskQuota::new(MIB, 0)).available());
+}
+
+#[tokio::test]
+async fn strict_uploads_reject_inconsistent_media_before_forwarding() {
+    let (mut app, mock, dir) = fixture(true).await;
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .config
+        .security
+        .validate_upload_content = true;
+    let gif = "GIF89a";
+    let raw = |data: &'static str| {
+        let mut req = request(data);
+        req.headers_mut()
+            .insert("content-type", "image/gif".parse().unwrap());
+        req
+    };
+    let form = |data: &str, extra: &str| {
+        let mut req = request(format!(
+            "--part\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"a.gif\"\r\nContent-Type: image/gif\r\n\r\n{data}\r\n{extra}--part\r\nContent-Disposition: form-data; name=\"deviceId\"\r\n\r\nweb\r\n--part--\r\n"
+        ));
+        req.headers_mut().insert(
+            "content-type",
+            "multipart/form-data; boundary=part".parse().unwrap(),
+        );
+        req
+    };
+    for req in [raw("not media"), form("not media", "")] {
+        let res = direct(app.clone(), credentials("public"), req).await;
+        assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+    let repeated = "--part\r\nContent-Disposition: form-data; name=\"assetData\"; filename=\"b.gif\"\r\nContent-Type: image/gif\r\n\r\nGIF89a\r\n";
+    assert_eq!(
+        direct(app.clone(), credentials("public"), form(gif, repeated))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    let res = chunk(
+        app.clone(),
+        credentials("public"),
+        chunk_request(gif, "bytes 0-5/6", ""),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(mock.uploads.lock().unwrap().is_empty());
+    assert_eq!(app.uploads.quota.used(), 0);
+    for req in [raw(gif), form(gif, "")] {
+        let res = direct(app.clone(), credentials("public"), req).await;
+        assert_eq!(res.status(), StatusCode::CREATED);
+    }
+    let mut req = chunk_request(gif, "bytes 0-5/6", "");
+    req.headers_mut()
+        .insert("x-upload-content-type", "image/gif".parse().unwrap());
+    req.headers_mut()
+        .insert("x-upload-filename", "a.gif".parse().unwrap());
+    assert_eq!(
+        chunk(app.clone(), credentials("public"), req)
+            .await
+            .status(),
+        StatusCode::CREATED
+    );
+    let uploads = mock.uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 3);
+    assert_eq!(uploads[0].1.as_ref(), gif.as_bytes());
+    assert!(
+        std::str::from_utf8(&uploads[1].1)
+            .unwrap()
+            .contains("\r\n\r\nGIF89a\r\n")
+    );
+    assert_eq!(app.uploads.quota.used(), 0);
 }

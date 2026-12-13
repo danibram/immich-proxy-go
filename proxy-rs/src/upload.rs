@@ -3,6 +3,7 @@ mod metadata;
 mod spool;
 #[cfg(test)]
 mod tests;
+mod validation;
 
 use axum::{
     extract::Request,
@@ -60,6 +61,7 @@ impl Fault {
 }
 
 pub struct Store {
+    quota: DiskQuota,
     spool: Option<Arc<Spool>>,
     janitor: OnceLock<tokio::task::JoinHandle<()>>,
 }
@@ -76,6 +78,7 @@ impl Store {
     pub fn new(cfg: &Config, quota: DiskQuota) -> Self {
         let s = &cfg.security;
         let mut store = Self {
+            quota: quota.clone(),
             spool: None,
             janitor: OnceLock::new(),
         };
@@ -150,6 +153,22 @@ async fn authorize(app: &App, c: &Credentials) -> Result<Access, Response> {
     })
 }
 
+async fn reauthorize(
+    app: &App,
+    c: &Credentials,
+    link_id: &str,
+    expiry: LinkExpiry,
+) -> Result<Access, Response> {
+    let current = authorize(app, c).await?;
+    if current.link_id != link_id || expiry.expired() {
+        return Err(Fault::missing().response());
+    }
+    if !app.share_access.sessions.is_active(c) {
+        return Err(crate::immich::ApiError::Password.response());
+    }
+    Ok(current)
+}
+
 fn session_key(c: &Credentials, id: &str) -> Key {
     Key {
         share: c.share().clone(),
@@ -183,13 +202,11 @@ async fn send_direct(app: App, c: Credentials, req: Request) -> Response {
     if content_type.is_empty() {
         return error(400, "Content-Type header required");
     }
-    let media = content_type
-        .split_once(';')
-        .map_or(content_type, |(media, _)| media.trim())
-        .to_ascii_lowercase();
-    if !["image/", "video/", "multipart/form-data"]
-        .iter()
-        .any(|prefix| media.starts_with(prefix))
+    let Ok(media) = content_type.parse::<mime_guess::Mime>() else {
+        return error(415, metadata::INVALID_TYPE);
+    };
+    if !matches!(media.type_().as_str(), "image" | "video")
+        && media.essence_str() != "multipart/form-data"
     {
         return error(415, metadata::INVALID_TYPE);
     }
@@ -206,13 +223,19 @@ async fn send_direct(app: App, c: Credentials, req: Request) -> Response {
         remaining -= bytes.len() as u64;
         Ok(bytes)
     });
-    let response = forward::send(
-        &app,
-        access,
-        content_type,
-        reqwest::Body::wrap_stream(stream),
-    )
-    .await;
+    let response = if app.config.security.validate_upload_content {
+        validation::send(&app, access, media, stream, maximum)
+            .await
+            .unwrap_or_else(Fault::response)
+    } else {
+        forward::send(
+            &app,
+            access,
+            content_type,
+            reqwest::Body::wrap_stream(stream),
+        )
+        .await
+    };
     if exceeded.load(Ordering::Relaxed) {
         return Fault::too_large(maximum / MIB).response();
     }

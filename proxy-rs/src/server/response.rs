@@ -53,6 +53,7 @@ impl Denial {
             Self::LinkDisallowsDownload => error(403, "Downloads are disabled for this share"),
             Self::Expired => error(410, "Shared link has expired"),
             Self::LinkDisallowsUpload => error(403, "Uploads are not allowed for this shared link"),
+            Self::PlaybackDisabled => error(403, "Video playback is disabled for this share"),
             Self::FullsizeDisabled => error(403, "Full-size viewing is disabled"),
             Self::LinkDisallowsFullsize => {
                 error(403, "Full-size viewing is disabled for this share")

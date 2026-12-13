@@ -150,8 +150,7 @@ proxy also obtains and caches the upstream share token. Hard rate limit
 ```
 
 Sets the `immich-share-session` cookie for protected links. The session belongs
-to the link used to sign in and expires after 24 hours or when the link expires,
-whichever comes first. Restarting the proxy ends active sessions. Older signed
+to the link used to sign in and ends at link expiry or after `security.session_ttl_seconds`, whichever comes first. The default is 24 hours. Restarting the proxy ends active sessions. Older signed
 password cookies require signing in again.
 
 **Errors**:

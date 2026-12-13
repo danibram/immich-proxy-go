@@ -20,14 +20,14 @@ use crate::{
 
 const READ_BUFFER: usize = 64 * 1024;
 
-fn multipart(form: Form) -> (HeaderValue, reqwest::Body) {
+pub(super) fn multipart(form: Form) -> (HeaderValue, reqwest::Body) {
     let content_type = format!("multipart/form-data; boundary={}", form.boundary())
         .parse()
         .unwrap();
     (content_type, reqwest::Body::wrap_stream(form.into_stream()))
 }
 
-pub(super) async fn verify(session: &Session) -> Result<(), Fault> {
+pub(super) async fn verify(session: &Session, validate_content: bool) -> Result<(), Fault> {
     let mut digest = Sha1::new();
     let checksum = &session.meta.checksum;
     for i in 0..session.count() {
@@ -40,6 +40,12 @@ pub(super) async fn verify(session: &Session) -> Result<(), Fault> {
             return Err(Fault::bad(
                 "Upload is incomplete: some chunks are missing or the wrong size",
             ));
+        }
+        if i == 0 && validate_content {
+            let mut file = File::open(&path)
+                .await
+                .map_err(|_| Fault::internal("Failed to verify upload"))?;
+            super::validation::check(&mut file, &session.meta.mime).await?;
         }
         if !checksum.is_empty() {
             let failure = |_| Fault::internal("Failed to verify upload");
@@ -105,19 +111,14 @@ pub(super) async fn complete(
     credentials: &crate::share::Credentials,
     session: Arc<Session>,
 ) -> Response {
-    if let Err(e) = verify(&session).await {
+    if let Err(e) = verify(&session, app.config.security.validate_upload_content).await {
         return e.response();
     }
-    let access = match super::authorize(app, credentials).await {
+    let access = match super::reauthorize(app, credentials, &session.link_id, session.expiry).await
+    {
         Ok(access) => access,
         Err(response) => return response,
     };
-    if access.link_id != session.link_id || session.expiry.expired() {
-        return Fault::missing().response();
-    }
-    if !app.share_access.sessions.is_active(credentials) {
-        return crate::immich::ApiError::Password.response();
-    }
     let (content_type, body) = multipart(form(session));
     send(app, access, content_type, body).await
 }

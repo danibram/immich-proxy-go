@@ -13,6 +13,8 @@ flowchart TD
         HTTP --> Upload["upload · archivo y sesión de subida"]
         Download -->|permiso de descarga| Share
         Upload -->|permiso de subida| Share
+        Download --> Transfer["transfer · límites y formatos"]
+        Upload --> Transfer
         Share --> Client["immich · cliente y traducción v2/v3"]
         Download -->|leer archivos| Client
         Upload -->|enviar archivo| Client
@@ -22,7 +24,9 @@ flowchart TD
 
 | Cuando cambia… | El código que decide está en… |
 | --- | --- |
-| Qué puede ver, subir o descargar el visitante | [Política del enlace](../proxy-rs/src/share/policy.rs). El original y el ZIP consultan la misma regla de descarga. La subida comprueba su propio permiso. La calidad del zoom se decide por separado. |
+| Qué puede ver, subir o descargar el visitante | [AccessPolicy](../proxy-rs/src/share/policy.rs). El original y el ZIP consultan la misma regla de descarga. La subida comprueba su propio permiso. La calidad del zoom se decide por separado. |
+| Qué archivos se pueden servir si se ocultan los metadatos | [PrivacyPolicy](../proxy-rs/src/share/privacy.rs) combina las preferencias del operador y del propietario. También acota la caché HTTP por la autorización y la sesión. |
+| Cuántas transferencias admite cada enlace | [TransferPolicy](../proxy-rs/src/transfer.rs) cuenta las descargas por identificador de Immich y calcula las plazas de subida por fragmentos. La [validación](../proxy-rs/src/upload/validation.rs) lee la firma y consulta la misma política para las tres formas de subida. |
 | Qué datos recibe la galería | La [vista pública](../proxy-rs/src/share/view.rs) aplica la política a la galería completa, cada mes y la ficha individual. El [modelo de Immich](../proxy-rs/src/immich/model.rs) descarta las coordenadas y la ruta original al leer la respuesta. |
 | Cuánto dura un permiso | [LinkExpiry](../proxy-rs/src/share/expiry.rs) fija el límite del enlace para la sesión, la caché de medios, el progreso del ZIP y la subida por fragmentos. |
 | Cómo enviar una operación e interpretar su respuesta | [immich](../proxy-rs/src/immich.rs). El adaptador construye las peticiones de [medios y transferencias](../proxy-rs/src/immich/transfers.rs). Entrega un álbum tanto si Immich incluye los archivos en la respuesta como si hay que reconstruirlos a partir de la cronología. [Lectura de álbumes](../proxy-rs/src/immich/timeline.rs) |
@@ -64,7 +68,7 @@ sequenceDiagram
     end
 ```
 
-El permiso en memoria para medios ordinarios dura como máximo cinco minutos y se acorta si el enlace caduca antes. Se asocia al tipo de ruta, su valor y la contraseña. La galería visible vuelve a consultar a Immich a través del proxy cada cinco minutos o al vencer el enlace. Si la comprobación sufre un fallo transitorio, la galería sigue abierta y reintenta a los quince segundos. El proxy consulta el permiso actual antes de descargar un original, crear o entregar un ZIP e iniciar o completar una subida. [Caché de permisos](../proxy-rs/src/share/grants.rs) · [Revalidación de la galería](../web/src/api/watchShareAccess.ts)
+El permiso en memoria dura por defecto 60 segundos en enlaces públicos y 15 en enlaces protegidos. El operador puede elegir entre 0 y 300 segundos. Con 0, el proxy consulta cada petición a Immich. La caducidad del enlace acorta ambos plazos. Se asocia al tipo de ruta, su valor y la contraseña. La galería visible vuelve a consultar a Immich a través del proxy cada cinco minutos o al vencer el enlace. Si la comprobación sufre un fallo transitorio, la galería sigue abierta y reintenta a los quince segundos. El proxy consulta el permiso actual antes de descargar un original, crear o entregar un ZIP e iniciar o completar una subida. [Caché de permisos](../proxy-rs/src/share/grants.rs) · [Revalidación de la galería](../web/src/api/watchShareAccess.ts)
 
 ## Cuándo se puede recoger un ZIP
 
@@ -76,6 +80,8 @@ stateDiagram-v2
     Ready --> [*]: Tras diez minutos
     Failed --> [*]: Tras diez minutos
 ```
+
+Cada descarga individual, preparación de ZIP y entrega de ZIP ocupa una plaza del enlace. La clave y el slug comparten el límite cuando Immich devuelve el mismo identificador. Si falta, el proxy distingue la ruta por tipo y valor. El proxy libera la plaza al terminar la preparación, cerrar la respuesta o cancelar la operación. Un ZIP en espera de recogida sigue ocupando espacio en disco.
 
 El estado `Ready` describe el archivo en disco. El proxy comprueba el propietario y la caducidad al consultar el progreso, sin llamar a Immich. Para recoger un ZIP protegido, el visitante debe presentar la misma sesión o la misma contraseña explícita con la que inició el trabajo. Si el trabajo empezó en público y el enlace pasó a exigir contraseña, el visitante puede autenticarse para recogerlo.
 

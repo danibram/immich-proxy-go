@@ -17,7 +17,9 @@ http = "1"
 http-body = "1"
 http-body-util = "0.1"
 httpdate = "1"
+infer = { version = "0.19", default-features = false }
 mime_guess = "2"
+multer = { version = "3", default-features = false }
 percent-encoding = "2"
 rand = "0.8"
 rawzip = "0.5.3"
@@ -42,3 +44,6 @@ debug = 0
 
 [profile.release]
 strip = true
+
+[target."cfg(unix)".dependencies]
+rustix = { version = "1", features = ["process"] }
