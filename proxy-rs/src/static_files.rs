@@ -1,25 +1,14 @@
-use std::{
-    io::{self, SeekFrom},
-    path::Path,
-    time::{Duration, SystemTime},
-};
+use std::{io, path::Path};
 
 use axum::{
-    body::Body,
     extract::Request,
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
-};
-use bytes::Bytes;
-use futures_util::{
-    StreamExt,
-    stream::{self, BoxStream},
 };
 use tokio::{
     fs::{self, File},
     io::{AsyncReadExt, AsyncSeekExt},
 };
-use tokio_util::io::ReaderStream;
 
 use crate::{App, config::Config, error};
 
@@ -120,7 +109,7 @@ pub async fn asset(app: &App, req: Request) -> Response {
     if !file_path.starts_with(&root) {
         return error(404, "404 page not found");
     }
-    let Ok(file) = File::open(&file_path).await else {
+    let Ok(mut file) = File::open(&file_path).await else {
         return error(404, "File not found");
     };
     let Ok(info) = file.metadata().await else {
@@ -140,14 +129,10 @@ pub async fn asset(app: &App, req: Request) -> Response {
         )
             .into_response();
     }
-    let mut res = file_response(
-        file,
-        &file_path,
-        info.len(),
-        info.modified().ok(),
-        req.headers(),
-    )
-    .await;
+    let Ok(mime) = content_type(&file_path, &mut file).await else {
+        return error(500, "Failed to read file");
+    };
+    let mut res = crate::server::file::serve(file, &info, &mime, &req);
     if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
         let ttl = app.config.options.cache_ttl;
         if ttl <= 0 {
@@ -277,208 +262,4 @@ async fn content_type(path: &Path, file: &mut File) -> io::Result<String> {
             sniff(&sample[..len]).to_owned()
         }
     })
-}
-
-#[derive(Clone, Copy)]
-struct ByteRange {
-    start: u64,
-    len: u64,
-}
-
-fn ranges(value: &str, size: u64) -> Result<Vec<ByteRange>, &'static str> {
-    let invalid = "invalid range";
-    let parts = value
-        .strip_prefix("bytes=")
-        .ok_or(invalid)?
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let mut result = Vec::new();
-    let mut outside = false;
-    for part in parts {
-        let (left, right) = part.split_once('-').ok_or(invalid)?;
-        let range = if left.is_empty() {
-            let len = right.trim().parse::<u64>().map_err(|_| invalid)?.min(size);
-            ByteRange {
-                start: size - len,
-                len,
-            }
-        } else {
-            let start = left.trim().parse::<u64>().map_err(|_| invalid)?;
-            if start >= size {
-                outside = true;
-                continue;
-            }
-            let end = if right.trim().is_empty() {
-                size - 1
-            } else {
-                right
-                    .trim()
-                    .parse::<u64>()
-                    .map_err(|_| invalid)?
-                    .min(size - 1)
-            };
-            ByteRange {
-                start,
-                len: end.checked_sub(start).ok_or(invalid)? + 1,
-            }
-        };
-        result.push(range);
-    }
-    if result.is_empty() && outside && size > 0 {
-        return Err("invalid range: failed to overlap");
-    }
-    if result.iter().map(|r| r.len as u128).sum::<u128>() > size as u128 {
-        result.clear();
-    }
-    Ok(result)
-}
-
-fn range_header(r: ByteRange, size: u64) -> String {
-    format!(
-        "bytes {}-{}/{size}",
-        r.start,
-        i128::from(r.start) + i128::from(r.len) - 1
-    )
-}
-
-async fn file_response(
-    mut file: File,
-    path: &Path,
-    size: u64,
-    modified: Option<SystemTime>,
-    headers: &HeaderMap,
-) -> Response {
-    let modified = modified.map(|t| {
-        SystemTime::UNIX_EPOCH
-            + Duration::from_secs(
-                t.duration_since(SystemTime::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-            )
-    });
-    let mut res = Response::new(Body::empty());
-    let date = |key| {
-        headers
-            .get(key)
-            .and_then(|v: &HeaderValue| v.to_str().ok())
-            .and_then(|s| httpdate::parse_http_date(s).ok())
-    };
-    if let Some(t) = modified {
-        res.headers_mut().insert(
-            header::LAST_MODIFIED,
-            httpdate::fmt_http_date(t).parse().unwrap(),
-        );
-    }
-    if headers.get(header::IF_MATCH).is_some_and(|v| v != "*")
-        || (!headers.contains_key(header::IF_MATCH)
-            && date(header::IF_UNMODIFIED_SINCE)
-                .zip(modified)
-                .is_some_and(|(since, t)| t > since))
-    {
-        *res.status_mut() = StatusCode::PRECONDITION_FAILED;
-        return res;
-    }
-    if headers.get(header::IF_NONE_MATCH).is_some_and(|v| v == "*")
-        || (!headers.contains_key(header::IF_NONE_MATCH)
-            && date(header::IF_MODIFIED_SINCE)
-                .zip(modified)
-                .is_some_and(|(since, t)| t <= since))
-    {
-        *res.status_mut() = StatusCode::NOT_MODIFIED;
-        return res;
-    }
-    let Ok(mime) = content_type(path, &mut file).await else {
-        return error(500, "Failed to read file");
-    };
-    let mut content_type = mime.clone();
-    let mut len = size;
-    let range = headers
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-        .filter(|_| {
-            !headers.contains_key(header::IF_RANGE)
-                || date(header::IF_RANGE)
-                    .zip(modified)
-                    .is_some_and(|(since, t)| t == since)
-        });
-    let selected = match range.map(|value| ranges(value, size)).transpose() {
-        Ok(r) => r.unwrap_or_default(),
-        Err(e) => {
-            let mut res = error(416, e);
-            if e.ends_with("failed to overlap") {
-                res.headers_mut().insert(
-                    header::CONTENT_RANGE,
-                    format!("bytes */{size}").parse().unwrap(),
-                );
-            }
-            return res;
-        }
-    };
-    let body = match selected.as_slice() {
-        [] => Body::from_stream(ReaderStream::new(file)),
-        [r] => {
-            *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-            res.headers_mut().insert(
-                header::CONTENT_RANGE,
-                range_header(*r, size).parse().unwrap(),
-            );
-            if file.seek(SeekFrom::Start(r.start)).await.is_err() {
-                return error(500, "Failed to seek file");
-            }
-            len = r.len;
-            Body::from_stream(ReaderStream::new(file.take(len)))
-        }
-        parts => {
-            *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-            let boundary = uuid::Uuid::new_v4().simple().to_string();
-            content_type = format!("multipart/byteranges; boundary={boundary}");
-            let mut chunks = Vec::new();
-            len = 0;
-            for r in parts {
-                let prefix = format!(
-                    "--{boundary}\r\nContent-Range: {}\r\nContent-Type: {mime}\r\n\r\n",
-                    range_header(*r, size)
-                );
-                len += prefix.len() as u64 + r.len + 2;
-                chunks.push((prefix, *r));
-            }
-            let end = format!("--{boundary}--\r\n");
-            len += end.len() as u64;
-            Body::from_stream(multipart(file, chunks, end))
-        }
-    };
-    *res.body_mut() = body;
-    res.headers_mut()
-        .insert(header::CONTENT_TYPE, content_type.parse().unwrap());
-    res.headers_mut().insert(header::CONTENT_LENGTH, len.into());
-    res.headers_mut()
-        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    res
-}
-
-fn multipart(
-    file: File,
-    chunks: Vec<(String, ByteRange)>,
-    end: String,
-) -> BoxStream<'static, io::Result<Bytes>> {
-    let ranges = stream::try_unfold(
-        (file, chunks.into_iter()),
-        |(mut file, mut parts)| async move {
-            let Some((prefix, range)) = parts.next() else {
-                return Ok::<_, io::Error>(None);
-            };
-            file.seek(SeekFrom::Start(range.start)).await?;
-            let reader = ReaderStream::new(file.try_clone().await?.take(range.len));
-            let part = stream::iter([Ok(Bytes::from(prefix))])
-                .chain(reader)
-                .chain(stream::iter([Ok(Bytes::from_static(b"\r\n"))]));
-            Ok(Some((part, (file, parts))))
-        },
-    );
-    use futures_util::TryStreamExt;
-    ranges
-        .try_flatten()
-        .chain(stream::iter([Ok(Bytes::from(end))]))
-        .boxed()
 }

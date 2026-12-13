@@ -209,6 +209,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(201, {"id": IMAGE, "status": "created"})
         if path.startswith("/api/assets/"):
             _, _, _, asset_id, *rest = path.split("/")
+            if asset_id == TRASH and not rest:
+                return self.send(200, asset(TRASH))
             if asset_id not in ORIGINAL:
                 return self.send(404, {"message": "Unknown fixture asset"})
             if not rest:

@@ -27,10 +27,7 @@ fn render(album: Option<&Album>, share_url: &str) -> String {
         .map(|a| a.description.as_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("Shared album");
-    let has_cover = album.is_some_and(|a| {
-        !a.album_thumbnail_asset_id.is_empty()
-            || a.assets.as_ref().is_some_and(|assets| !assets.is_empty())
-    });
+    let has_cover = album.and_then(Album::cover_id).is_some();
 
     let mut head = String::new();
     for (name, value) in [
@@ -104,7 +101,7 @@ mod tests {
     #[test]
     fn album_text_is_escaped_in_both_cards() {
         let album = crate::immich::model::decode(
-            json!({"albumName":"A & B","description":"It's \"<winter>\"","assets":[{}]}),
+            json!({"albumName":"A & B","description":"It's \"<winter>\"","assets":[{"id":"cover"}]}),
         )
         .unwrap();
         let head = render(Some(&album), "https://gallery.example/s/winter");

@@ -1,19 +1,15 @@
 mod config;
 mod download;
+mod immich;
 mod middleware;
-mod og;
 mod quota;
 mod request_log;
 mod server;
+mod share;
 mod static_files;
 mod upload;
 
-mod immich;
-mod share;
-use axum::{
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
-};
+use server::response::{error, json};
 use std::{path::PathBuf, sync::Arc};
 
 pub type App = Arc<AppState>;
@@ -55,37 +51,6 @@ impl AppState {
             downloads,
         }))
     }
-}
-
-pub fn valid_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-}
-
-pub fn error(code: u16, text: &str) -> Response {
-    (
-        StatusCode::from_u16(code).unwrap(),
-        [("x-content-type-options", "nosniff")],
-        format!("{text}\n"),
-    )
-        .into_response()
-}
-
-pub fn json(code: u16, body: &impl serde::Serialize) -> Response {
-    let mut bytes = serde_json::to_vec(body).expect("serializable JSON value");
-    bytes.push(b'\n');
-    (
-        StatusCode::from_u16(code).unwrap(),
-        [(header::CONTENT_TYPE, "application/json")],
-        bytes,
-    )
-        .into_response()
 }
 
 #[tokio::main]

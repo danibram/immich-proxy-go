@@ -25,7 +25,7 @@ use crate::{
     error,
     immich::background,
     quota::DiskQuota,
-    share::{Credentials, LinkOperation},
+    share::{Credentials, LinkExpiry, LinkOperation},
 };
 use metadata::{Metadata, Range, header, valid_id};
 use spool::{Key, Spool, Start};
@@ -135,23 +135,18 @@ struct Access {
     c: Credentials,
     album: Option<String>,
     link_id: String,
-    expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    expiry: LinkExpiry,
 }
 
 async fn authorize(app: &App, c: &Credentials) -> Result<Access, Response> {
     let access = app.authorize_link(c, LinkOperation::Upload).await?;
     let link = access.link;
-    let expires_at = link.access_deadline();
-    let album = link
-        .album
-        .filter(|_| link.r#type == "ALBUM")
-        .map(|album| album.id)
-        .filter(|id| !id.is_empty());
+    let album = link.album_id().map(str::to_owned);
     Ok(Access {
         c: access.credentials,
         album,
         link_id: link.id,
-        expires_at,
+        expiry: link.expiry,
     })
 }
 
@@ -251,7 +246,7 @@ async fn send_chunk(app: App, mut c: Credentials, req: Request) -> Response {
                 Some(Start {
                     meta,
                     link_id: access.link_id,
-                    expires_at: access.expires_at,
+                    expiry: access.expiry,
                 })
             }
             Err(e) => return e,
@@ -280,7 +275,7 @@ async fn send_chunk(app: App, mut c: Credentials, req: Request) -> Response {
     }
 }
 
-pub async fn abort(app: App, c: Credentials, _req: Request, id: &str) -> Response {
+pub async fn abort(app: App, c: Credentials, id: &str) -> Response {
     let Some(spool) = app.uploads.active() else {
         return Fault::missing().response();
     };

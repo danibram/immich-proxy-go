@@ -174,7 +174,7 @@ Sanitized per-asset details (EXIF, original filename). Fetched lazily by the
 viewer when the info panel opens — Immich v3 album listings no longer include
 EXIF inline, and fetching it for every asset up front would be wasteful.
 
-**Response**: `200 OK` with the sanitized asset JSON.
+The proxy returns `200 OK` with the sanitized asset JSON. If Immich marks the asset as trashed, the proxy returns `404 Not Found`.
 
 ---
 
@@ -355,7 +355,7 @@ and membership of every selected asset before serving the ZIP.
 GET /share/{key}/api/download/jobs/{jobId}/file
 ```
 
-**Response**: ZIP file with `Content-Disposition: attachment`
+The proxy returns the ZIP with `Content-Disposition: attachment`. For a protected job, the visitor must use the same proxy session or explicit password that started it. A visitor can collect a job started on a public link after signing in if the owner later adds a password. The proxy checks the current link and every selected asset before sending the file.
 
 **Errors**:
 - `404 Not Found`: Job not found

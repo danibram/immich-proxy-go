@@ -7,11 +7,12 @@ El binario acepta `-config` y `-web-dir`, también con doble guion. Lee la confi
 | Módulo | Responsabilidad |
 | --- | --- |
 | `server`, `middleware`, `request_log` | Seleccionan el método y la ruta, aplican límites, compresión y cabeceras, y registran la petición. |
+| `server::transport`, `server::response`, `server::file` | Controlan los plazos de conexión, traducen errores a HTTP, filtran las cabeceras de medios y sirven archivos por rangos. |
 | `config`, `static_files` | Cargan YAML y variables de entorno. Sirven los archivos y preparan el HTML con la configuración del operador. |
-| `share`, `share::credentials` | Verifican las credenciales de la petición, aplican la política de acceso por operación y construyen la vista pública. |
-| `immich` | Envía las peticiones con credenciales del enlace, gestiona el token v3, decodifica las respuestas y reconstruye los álbumes. |
-| `share::read`, `share::media`, `og` | Sirven datos del enlace, miniaturas, originales, vídeo y raw. El HTML de cada enlace recibe las etiquetas OpenGraph que permiten sus credenciales. |
-| `download` | Valida la selección, prepara los archivos, publica el progreso y entrega el ZIP. |
+| `share`, `share::credentials`, `share::policy`, `share::view` | Verifican las credenciales de la petición, aplican la política de acceso por operación y construyen la vista pública. |
+| `immich` | Envía las peticiones con credenciales del enlace, gestiona el token v3, decodifica las respuestas y reconstruye los álbumes. Decide si una subida necesita una segunda petición para añadir el archivo al álbum. |
+| `share::read`, `share::media`, `share::og` | Sirven datos del enlace, miniaturas, vídeo y raw. El HTML de cada enlace recibe las etiquetas OpenGraph que permiten sus credenciales. |
+| `download` | Sirve descargas individuales. Valida la selección, prepara los archivos, publica el progreso y entrega el ZIP. |
 | `upload` | Transmite archivos a Immich y administra el espacio, las cuotas y la cancelación de sesiones por fragmentos. |
 
 Los handlers comparten un `Arc<AppState>`. `ShareRef` distingue una clave de un slug aunque tengan el mismo texto. `Credentials` conserva la procedencia de la sesión local. Immich recibe `UpstreamAccess`, que lleva la referencia, la contraseña y el estado del token v3. Si Immich devuelve los datos del enlace y el token al iniciar sesión, el proxy usa esa respuesta para validar la contraseña. Las peticiones que llevan el token omiten la contraseña.

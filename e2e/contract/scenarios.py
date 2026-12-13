@@ -214,6 +214,13 @@ def static(r):
     expect(full.headers.get("cache-control"), "public, max-age=3600, immutable")
     part = r.call("partial static", "GET", path, 206, headers={"Range": "bytes=0-5"})
     expect(part.body, b"export")
+    parts = request(r.port, "GET", path, headers={"Range": "bytes=0-5,-2"})
+    expect(parts.status, 206)
+    expect(parts.headers["content-type"].startswith("multipart/byteranges; boundary="), True)
+    expect(int(parts.headers["content-length"]), len(parts.body))
+    expect(parts.body.count(b"Content-Type: text/javascript"), 2)
+    expect(b"\r\n\r\nexport\r\n" in parts.body, True)
+    expect(b"\r\n\r\n;\n\r\n" in parts.body, True)
     unchanged = r.call("conditional static", "GET", path, 304,
                        headers={"If-Modified-Since": full.headers["last-modified"]})
     expect(unchanged.body, b"")
@@ -432,6 +439,9 @@ def narrow_facade(r, owner):
             break
         time.sleep(.025)
     expect(state, "ready")
+    r.call("other session cannot collect the archive", "GET", status + "/file", 404, headers=other)
+    r.call("anonymous cannot collect a protected archive", "GET", status + "/file", 404)
+    expect(share_reads(), before)
     r.call("archive delivery revalidates the share", "GET", status + "/file", 200, headers=owner)
     expect(share_reads() != before, True)
 
@@ -444,6 +454,7 @@ def narrow_facade(r, owner):
     tail = {**headers, "Content-Range": f"bytes {MIB}-{total-1}/{total}"}
     r.call("second session has no local upload", "POST", upload, 404, TAIL, {**other, **tail})
     r.call("owner completes upload", "POST", upload, 201, TAIL, {**owner, **tail})
+    r.call("trashed asset detail", "GET", base + ASSETS + "/" + TRASH, 404, headers=owner)
 
 
 def bounded_zip(r):

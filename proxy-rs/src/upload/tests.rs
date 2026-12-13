@@ -37,7 +37,7 @@ fn start(meta: Metadata) -> Start {
     Start {
         meta,
         link_id: String::new(),
-        expires_at: None,
+        expiry: Default::default(),
     }
 }
 
@@ -492,7 +492,7 @@ async fn rejected_uploads_do_not_reach_the_asset_endpoint() {
             status
         );
         assert_eq!(
-            abort(app.clone(), credentials(key), request(""), "upload-id")
+            abort(app.clone(), credentials(key), "upload-id")
                 .await
                 .status(),
             StatusCode::NO_CONTENT
@@ -602,7 +602,7 @@ async fn disabled_spool_returns_404_before_link_resolution() {
     let app = crate::AppState::new(config, dir.path().into()).unwrap();
     assert!(!app.uploads.available());
     assert_eq!(
-        abort(app.clone(), credentials("public"), request(""), "upload-id")
+        abort(app.clone(), credentials("public"), "upload-id")
             .await
             .status(),
         StatusCode::NOT_FOUND
@@ -767,7 +767,7 @@ async fn album_capability_failure_and_abort_stop_the_forward_before_uploading() 
     tokio::time::timeout(Duration::from_secs(2), mock.probing.notified())
         .await
         .unwrap();
-    let result = abort(app, credentials("probe-blocked"), request(""), "upload-id").await;
+    let result = abort(app, credentials("probe-blocked"), "upload-id").await;
     assert_eq!(result.status(), 204);
     let response = tokio::time::timeout(Duration::from_secs(2), send)
         .await
