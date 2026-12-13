@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.0] - 2026-12-13
+
+### Security
+
+- The proxy rechecks media access after 60 seconds for public links and 15 seconds for protected links by default. Set either lifetime to zero to check every request. Thumbnail cache lifetimes now respect the remaining grant, link and session lifetimes.
+- Each share gets three concurrent download slots per instance by default. Individual downloads, ZIP preparation and ZIP delivery share those slots. Excess requests return HTTP 429.
+- On Unix, the proxy disables chunked uploads if the spool belongs to another user or permits group or public writes. Give the proxy user its own directory with mode `0700`.
+- The strict HTTPS profile now uses one-hour sessions, rechecks every media request, checks upload signatures and omits passwords from upstream URLs. Verify that your Immich version accepts the password header or the login endpoint before switching profiles.
+
+### Added
+
+- Operators can shorten sessions and disable legacy password query parameters. For compatibility, the defaults remain 24 hours and `legacy_password_query: true`.
+- Enable `options.require_metadata_for_files` to block downloads, full-size views and video playback when the proxy or the share hides metadata. Previews remain available. The proxy does not remove embedded metadata.
+- Enable `security.validate_upload_content` to compare media signatures with declared types for direct, multipart and chunked uploads. Direct uploads use temporary storage and recheck access before forwarding. The strict profile enables both file restrictions.
+
 ## [1.24.1] - 2026-12-13
 
 ### Security
