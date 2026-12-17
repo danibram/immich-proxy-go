@@ -6,14 +6,17 @@ use base64::{Engine, engine::general_purpose};
 use chrono::Utc;
 use futures_util::{StreamExt, TryStreamExt, stream};
 use reqwest::multipart::{Form, Part};
-use serde_json::{Value, json};
+use serde_json::json;
 use sha1::{Digest, Sha1};
 use std::sync::Arc;
 use tokio::fs::File;
 use tokio_util::io::ReaderStream;
 
 use super::{Access, Fault, spool::Session};
-use crate::{App, error};
+use crate::{
+    App, error,
+    immich::{UploadError, UploadReceipt},
+};
 
 const READ_BUFFER: usize = 64 * 1024;
 
@@ -24,7 +27,7 @@ pub(super) fn multipart(form: Form) -> (HeaderValue, reqwest::Body) {
     (content_type, reqwest::Body::wrap_stream(form.into_stream()))
 }
 
-pub(super) async fn verify(session: &Session) -> Result<(), Fault> {
+pub(super) async fn verify(session: &Session, validate_content: bool) -> Result<(), Fault> {
     let mut digest = Sha1::new();
     let checksum = &session.meta.checksum;
     for i in 0..session.count() {
@@ -37,6 +40,12 @@ pub(super) async fn verify(session: &Session) -> Result<(), Fault> {
             return Err(Fault::bad(
                 "Upload is incomplete: some chunks are missing or the wrong size",
             ));
+        }
+        if i == 0 && validate_content {
+            let mut file = File::open(&path)
+                .await
+                .map_err(|_| Fault::internal("Failed to verify upload"))?;
+            super::validation::check(&mut file, &session.meta.mime).await?;
         }
         if !checksum.is_empty() {
             let failure = |_| Fault::internal("Failed to verify upload");
@@ -69,7 +78,7 @@ pub(super) async fn verify(session: &Session) -> Result<(), Fault> {
     Ok(())
 }
 
-pub(super) fn form(session: Arc<Session>) -> Form {
+fn form(session: Arc<Session>) -> Form {
     let spool = session.clone();
     let chunks = stream::iter(0..spool.count())
         .then(move |index| {
@@ -99,86 +108,70 @@ pub(super) fn form(session: Arc<Session>) -> Form {
 
 pub(super) async fn complete(
     app: &App,
-    credentials: &crate::share::Credentials,
+    credentials: crate::share::Credentials,
     session: Arc<Session>,
 ) -> Response {
-    if let Err(e) = verify(&session).await {
+    if let Err(e) = verify(&session, app.config.security.validate_upload_content).await {
         return e.response();
     }
-    let access = match super::authorize(app, credentials).await {
-        Ok(access) => access,
-        Err(response) => return response,
-    };
-    if access.link_id != session.link_id || session.expired() {
-        return Fault::missing().response();
-    }
-    if !app.share_access.sessions.is_active(credentials) {
-        return crate::immich::ApiError::Password.response();
-    }
+    let access =
+        match super::reauthorize(app, credentials, session.share.link_id(), session.expiry).await {
+            Ok(access) => access,
+            Err(response) => return response,
+        };
     let (content_type, body) = multipart(form(session));
     send(app, access, content_type, body).await
 }
 
 pub(super) async fn send(
     app: &App,
-    mut access: Access,
+    access: Access,
     content_type: HeaderValue,
     body: reqwest::Body,
 ) -> Response {
-    if access.album.is_some() {
-        match app.upstream.supports_login(access.c.upstream()).await {
-            Ok(true) => access.album = None,
-            Ok(false) => (),
-            Err(err) => return err.response(),
-        }
-    }
-    let resp = app
+    match app
         .upstream
-        .upload(access.c.upstream(), content_type, body)
-        .await;
-    match resp {
-        Ok(resp) => relay(app, &access, resp).await,
-        Err(err) => err.response(),
-    }
-}
-
-async fn relay(app: &App, access: &Access, resp: reqwest::Response) -> Response {
-    let status = resp.status();
-    if !status.is_success() {
-        let code = if status.is_client_error() || status.is_server_error() {
-            status.as_u16()
-        } else {
-            502
-        };
-        let mut res = error(code, "Failed to upload asset");
-        if let Some(retry) = resp.headers().get(axum::http::header::RETRY_AFTER) {
-            res.headers_mut()
-                .insert(axum::http::header::RETRY_AFTER, retry.clone());
-        }
-        return res;
-    }
-    let Ok(result) = resp.json::<Value>().await else {
-        return error(502, "Invalid upload response");
-    };
-    if result["status"] == "duplicate" {
-        return crate::json(200, &json!({"status":"duplicate"}));
-    }
-    let Some(id) = result["id"].as_str().filter(|s| !s.is_empty()) else {
-        return error(502, "Invalid upload response");
-    };
-    if status == StatusCode::CREATED
-        && let Some(album) = &access.album
-        && app
-            .upstream
-            .attach_uploaded_asset(access.c.upstream(), album, id)
-            .await
-            .is_err()
+        .upload(
+            access.c.upstream(),
+            access.album.as_deref(),
+            content_type,
+            body,
+        )
+        .await
     {
-        return error(409, "File uploaded but could not be added to the album");
+        Ok(UploadReceipt::Duplicate) => crate::json(200, &json!({"status":"duplicate"})),
+        Ok(UploadReceipt::Accepted {
+            status,
+            id,
+            created,
+        }) => {
+            let mut output = json!({"id":id});
+            if created {
+                output["status"] = "created".into();
+            }
+            crate::json(status.as_u16(), &output)
+        }
+        Err(UploadError::Upstream(err)) => err.response(),
+        Err(UploadError::InvalidResponse) => error(502, "Invalid upload response"),
+        Err(UploadError::AlbumAttachment) => {
+            error(409, "File uploaded but could not be added to the album")
+        }
+        Err(UploadError::Rejected {
+            status,
+            retry_after,
+        }) => {
+            let code = if status.is_client_error() || status.is_server_error() {
+                status.as_u16()
+            } else {
+                502
+            };
+            let mut response = error(code, "Failed to upload asset");
+            if let Some(retry) = retry_after {
+                response
+                    .headers_mut()
+                    .insert(http::header::RETRY_AFTER, retry);
+            }
+            response
+        }
     }
-    let mut output = json!({"id":id});
-    if result["status"] == "created" {
-        output["status"] = "created".into();
-    }
-    crate::json(status.as_u16(), &output)
 }

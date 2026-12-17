@@ -34,6 +34,7 @@ pub struct ProxyConfig {
 pub struct OptionsConfig {
     pub allow_download: bool,
     pub show_metadata: bool,
+    pub require_metadata_for_files: bool,
     pub cache_ttl: i64,
     pub max_download_quality: String,
     pub max_zoom_quality: String,
@@ -66,6 +67,12 @@ pub struct SecurityConfig {
     pub enable_hsts: bool,
     pub hotlink_protection: bool,
     pub trust_proxy_headers: bool,
+    pub session_ttl_seconds: u64,
+    pub media_grant_ttl_seconds: u64,
+    pub protected_media_grant_ttl_seconds: u64,
+    pub max_concurrent_downloads_per_share: usize,
+    pub legacy_password_query: bool,
+    pub validate_upload_content: bool,
     pub force_secure_cookies: bool,
     pub max_concurrent_download_jobs: i64,
     pub chunked_upload_enabled: bool,
@@ -119,7 +126,7 @@ fn defaults() -> Value {
         "immich": {"url": "http://localhost:2283", "media_redirect_origins": []},
         "proxy": {"port": 3000, "public_url": ""},
         "options": {
-            "allow_download": true, "show_metadata": true, "cache_ttl": 3600,
+            "allow_download": true, "show_metadata": true, "require_metadata_for_files": false, "cache_ttl": 3600,
             "max_download_quality": "original", "max_zoom_quality": "preview",
             "share_media_cache_ttl": 0, "protected_media_cache_ttl": 0
         },
@@ -129,6 +136,12 @@ fn defaults() -> Value {
             "max_temp_size": 8192, "min_free_space": 1024, "max_zip_size": 2048,
             "rate_limit": 1000, "password_rate_limit": 5, "max_upload_size": 100,
             "allowed_origins": [], "enable_hsts": false,
+            "session_ttl_seconds": 86400,
+            "media_grant_ttl_seconds": 60,
+            "protected_media_grant_ttl_seconds": 15,
+            "max_concurrent_downloads_per_share": 3,
+            "legacy_password_query": true,
+            "validate_upload_content": false,
             "hotlink_protection": false, "trust_proxy_headers": false, "force_secure_cookies": false,
             "max_concurrent_download_jobs": 5, "chunked_upload_enabled": true,
             "upload_chunk_size": 50, "max_chunked_upload_size": 2048, "upload_spool_dir": "",
@@ -193,6 +206,12 @@ impl Config {
             return Err("options.max_zoom_quality must be preview or fullsize".into());
         }
         let s = &self.security;
+        if !(1..=86400).contains(&s.session_ttl_seconds) {
+            return Err("security.session_ttl_seconds must be between 1 and 86400".into());
+        }
+        if s.media_grant_ttl_seconds > 300 || s.protected_media_grant_ttl_seconds > 300 {
+            return Err("Media grant lifetimes must be between 0 and 300 seconds".into());
+        }
         if !(2..=65536).contains(&s.max_concurrent_upstream_requests) {
             return Err(
                 "security.max_concurrent_upstream_requests must be between 2 and 65536".into(),
@@ -449,6 +468,20 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cfg.security.max_temp_size, 64);
+    }
+
+    #[test]
+    fn limited_lifetimes_apply_even_without_chunked_uploads() {
+        for security in [
+            json!({"session_ttl_seconds":0}),
+            json!({"session_ttl_seconds":86401}),
+            json!({"media_grant_ttl_seconds":301}),
+            json!({"protected_media_grant_ttl_seconds":301}),
+        ] {
+            let mut file = json!({"security":security});
+            file["security"]["chunked_upload_enabled"] = false.into();
+            assert!(Config::from_sources(file, |_| None).is_err());
+        }
     }
 
     #[test]

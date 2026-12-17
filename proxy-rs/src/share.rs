@@ -1,23 +1,41 @@
 mod credentials;
+mod expiry;
 mod grants;
 pub(crate) mod media;
+pub(crate) mod og;
 mod policy;
+mod privacy;
 pub(crate) mod read;
 mod sessions;
+mod view;
 
 pub(crate) use credentials::{Credentials, ShareOwner, ShareRef};
-pub(crate) use policy::LinkOperation;
-use policy::{AuthorizedLink, LinkPolicy};
+pub(crate) use expiry::LinkExpiry;
+use policy::AccessPolicy;
+pub(crate) use policy::{Denial, LinkOperation};
 
 use std::time::{Duration, Instant};
 
 use crate::{
     AppState, error,
-    immich::{ApiError, CheckedShare, MediaAccess, RejectedShare, Revocation, UpstreamAccess},
+    immich::{
+        ApiError, CheckedShare, MediaAccess, RejectedShare, Revocation, UpstreamAccess,
+        model::SharedLink,
+    },
 };
 use axum::{http::HeaderValue, response::Response};
-use grants::{GrantCheck, MEDIA_GRANT_TTL, MediaGrants};
+use grants::{GrantCheck, MediaGrants};
 use sessions::{MAX_AGE, Sessions, StartError};
+
+pub(crate) fn valid_asset_id(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
+}
+
+pub(crate) struct AuthorizedLink {
+    pub(crate) link: SharedLink,
+    pub(crate) credentials: Credentials,
+    policy: AccessPolicy,
+}
 
 #[derive(Default)]
 pub(crate) struct ShareAccess {
@@ -65,6 +83,10 @@ impl ShareAccess {
 }
 
 impl AppState {
+    fn media_limit(&self, c: &Credentials) -> Duration {
+        AccessPolicy::media_limit(&self.config.security, !c.upstream().password().is_empty())
+    }
+
     pub(crate) async fn authorize_link(
         &self,
         credentials: &Credentials,
@@ -80,7 +102,7 @@ impl AppState {
             .share_access
             .reconcile(credentials, &check, outcome, |link| {
                 let ttl = if operation == LinkOperation::Gallery {
-                    link.remaining_access(MEDIA_GRANT_TTL)
+                    link.expiry.remaining(self.media_limit(credentials))
                 } else {
                     None
                 };
@@ -89,7 +111,7 @@ impl AppState {
             .map_err(ApiError::response)?;
 
         let link = checked.resource;
-        let policy = LinkPolicy::new(&link, options);
+        let policy = link.policy(options);
         policy
             .authorize(operation)
             .map_err(|denial| denial.response())?;
@@ -108,33 +130,32 @@ impl AppState {
         let outcome = self.upstream.check_access(credentials.upstream()).await;
         self.share_access
             .reconcile(credentials, &check, outcome, |access| {
-                access.remaining_access(MEDIA_GRANT_TTL).map(Some)
+                access
+                    .expiry
+                    .remaining(self.media_limit(credentials))
+                    .map(Some)
+                    .ok_or(ApiError::Link)
             })
     }
 
-    pub(super) async fn check_share(
+    async fn authorize_preview(
         &self,
         credentials: &Credentials,
-    ) -> Result<MediaAccess, ApiError> {
-        self.check_media_access(credentials)
-            .await
-            .map(|access| access.resource)
-    }
-
-    pub(super) async fn authorize_preview(
-        &self,
-        credentials: &Credentials,
-    ) -> Result<UpstreamAccess, ApiError> {
-        if self
+    ) -> Result<(UpstreamAccess, Instant), ApiError> {
+        if let Some(deadline) = self
             .share_access
             .grants
-            .lookup(credentials.upstream(), Instant::now())
+            .deadline(credentials.upstream(), Instant::now())
         {
-            return Ok(credentials.upstream().clone());
+            return Ok((credentials.upstream().clone(), deadline));
         }
-        self.check_media_access(credentials)
-            .await
-            .map(|access| access.credentials)
+        let access = self.check_media_access(credentials).await?;
+        let ttl = access
+            .resource
+            .expiry
+            .remaining(self.media_limit(credentials))
+            .ok_or(ApiError::Link)?;
+        Ok((access.credentials, credentials.started + ttl))
     }
 
     async fn sign_in(
@@ -154,9 +175,8 @@ impl AppState {
             })?;
         let lifetime = checked
             .resource
-            .remaining_access(MAX_AGE)
-            .map(|ttl| ttl.min(MAX_AGE))
-            .filter(|ttl| !ttl.is_zero())
+            .expiry
+            .remaining(Duration::from_secs(self.config.security.session_ttl_seconds).min(MAX_AGE))
             .ok_or_else(|| error(410, "Shared link has expired"))?;
         if checked.credentials.password().is_empty() {
             return Ok(None);

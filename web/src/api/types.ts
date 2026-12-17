@@ -7,6 +7,7 @@ export interface SharedLink {
   expiresAt: string | null;
   allowUpload: boolean;
   allowDownload: boolean;
+  allowPlayback?: boolean;
   showMetadata: boolean;
   downloadQuality?: 'preview' | 'fullsize' | 'original';
   zoomQuality?: 'preview' | 'fullsize';

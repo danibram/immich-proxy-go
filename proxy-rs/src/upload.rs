@@ -3,6 +3,7 @@ mod metadata;
 mod spool;
 #[cfg(test)]
 mod tests;
+mod validation;
 
 use axum::{
     extract::Request,
@@ -25,7 +26,7 @@ use crate::{
     error,
     immich::background,
     quota::DiskQuota,
-    share::{Credentials, LinkOperation},
+    share::{Credentials, LinkExpiry, LinkOperation},
 };
 use metadata::{Metadata, Range, header, valid_id};
 use spool::{Key, Spool, Start};
@@ -60,6 +61,7 @@ impl Fault {
 }
 
 pub struct Store {
+    quota: DiskQuota,
     spool: Option<Arc<Spool>>,
     janitor: OnceLock<tokio::task::JoinHandle<()>>,
 }
@@ -76,6 +78,7 @@ impl Store {
     pub fn new(cfg: &Config, quota: DiskQuota) -> Self {
         let s = &cfg.security;
         let mut store = Self {
+            quota: quota.clone(),
             spool: None,
             janitor: OnceLock::new(),
         };
@@ -135,24 +138,36 @@ struct Access {
     c: Credentials,
     album: Option<String>,
     link_id: String,
-    expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
+    expiry: LinkExpiry,
 }
 
 async fn authorize(app: &App, c: &Credentials) -> Result<Access, Response> {
     let access = app.authorize_link(c, LinkOperation::Upload).await?;
     let link = access.link;
-    let expires_at = link.access_deadline();
-    let album = link
-        .album
-        .filter(|_| link.r#type == "ALBUM")
-        .map(|album| album.id)
-        .filter(|id| !id.is_empty());
+    let album = link.album_id().map(str::to_owned);
     Ok(Access {
         c: access.credentials,
         album,
         link_id: link.id,
-        expires_at,
+        expiry: link.expiry,
     })
+}
+
+async fn reauthorize(
+    app: &App,
+    mut c: Credentials,
+    link_id: &str,
+    expiry: LinkExpiry,
+) -> Result<Access, Response> {
+    c.refresh_check();
+    let current = authorize(app, &c).await?;
+    if current.link_id != link_id || expiry.expired() {
+        return Err(Fault::missing().response());
+    }
+    if !app.share_access.sessions.is_active(&c) {
+        return Err(crate::immich::ApiError::Password.response());
+    }
+    Ok(current)
 }
 
 fn session_key(c: &Credentials, id: &str) -> Key {
@@ -188,13 +203,11 @@ async fn send_direct(app: App, c: Credentials, req: Request) -> Response {
     if content_type.is_empty() {
         return error(400, "Content-Type header required");
     }
-    let media = content_type
-        .split_once(';')
-        .map_or(content_type, |(media, _)| media.trim())
-        .to_ascii_lowercase();
-    if !["image/", "video/", "multipart/form-data"]
-        .iter()
-        .any(|prefix| media.starts_with(prefix))
+    let Ok(media) = content_type.parse::<mime_guess::Mime>() else {
+        return error(415, metadata::INVALID_TYPE);
+    };
+    if !matches!(media.type_().as_str(), "image" | "video")
+        && media.essence_str() != "multipart/form-data"
     {
         return error(415, metadata::INVALID_TYPE);
     }
@@ -211,13 +224,19 @@ async fn send_direct(app: App, c: Credentials, req: Request) -> Response {
         remaining -= bytes.len() as u64;
         Ok(bytes)
     });
-    let response = forward::send(
-        &app,
-        access,
-        content_type,
-        reqwest::Body::wrap_stream(stream),
-    )
-    .await;
+    let response = if app.config.security.validate_upload_content {
+        validation::send(&app, access, media, stream, maximum)
+            .await
+            .unwrap_or_else(Fault::response)
+    } else {
+        forward::send(
+            &app,
+            access,
+            content_type,
+            reqwest::Body::wrap_stream(stream),
+        )
+        .await
+    };
     if exceeded.load(Ordering::Relaxed) {
         return Fault::too_large(maximum / MIB).response();
     }
@@ -251,7 +270,7 @@ async fn send_chunk(app: App, mut c: Credentials, req: Request) -> Response {
                 Some(Start {
                     meta,
                     link_id: access.link_id,
-                    expires_at: access.expires_at,
+                    expiry: access.expiry,
                 })
             }
             Err(e) => return e,
@@ -265,12 +284,11 @@ async fn send_chunk(app: App, mut c: Credentials, req: Request) -> Response {
     };
     match write.receive(req.into_body()).await {
         Ok(Some(mut transfer)) => {
-            c.refresh_check();
             let session = transfer.session.clone();
             let response = tokio::select! {
                 biased;
                 _ = transfer.cancelled() => Fault::missing().response(),
-                response = forward::complete(&app, &c, session) => response,
+                response = forward::complete(&app, c, session) => response,
             };
             transfer.finish(response.status());
             response
@@ -280,7 +298,7 @@ async fn send_chunk(app: App, mut c: Credentials, req: Request) -> Response {
     }
 }
 
-pub async fn abort(app: App, c: Credentials, _req: Request, id: &str) -> Response {
+pub async fn abort(app: App, c: Credentials, id: &str) -> Response {
     let Some(spool) = app.uploads.active() else {
         return Fault::missing().response();
     };

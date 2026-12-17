@@ -283,6 +283,20 @@ describe('uploadAsset (single attempt)', () => {
     await expect(promise).resolves.toEqual({ status: 'duplicate' });
   });
 
+  it.each([
+    ['mañana 🌅.mp4', 'x-upload-filename-utf8', 'ma%C3%B1ana%20%F0%9F%8C%85.mp4'],
+    ['100%20.mp4', 'x-upload-filename', '100%20.mp4'],
+  ])('sends an ASCII header for %s', async (name, header, value) => {
+    const result = api.uploadChunk({
+      uploadId: 'upload-1', start: 0, total: 6, chunk: new Blob(['abc']),
+      meta: { name, contentType: 'video/mp4', fileCreatedAt: '2025-01-01', fileModifiedAt: '2025-01-01' },
+    });
+    const xhr = MockXHR.instances[0];
+    expect(xhr.requestHeaders[header]).toBe(value);
+    xhr.respond(204, '');
+    await result;
+  });
+
   it('waits for Immich after sending a single completing chunk', async () => {
     const onBodySent = vi.fn();
     const result = api.uploadChunk({ uploadId: 'upload-1', start: 0, total: 3, chunk: new Blob(['abc']), onBodySent });

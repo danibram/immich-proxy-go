@@ -1,20 +1,22 @@
 mod archive;
+mod disposition;
 mod jobs;
 mod names;
+mod original;
 mod serve;
 #[cfg(test)]
 mod tests;
 
 use crate::quota::{DiskQuota, Reservation};
+use crate::transfer::DownloadPermit;
 pub use jobs::Jobs;
+pub(crate) use original::original;
 
 use crate::{
     App, error,
     immich::{background, model},
     json,
-    share::Credentials,
-    share::LinkOperation,
-    valid_uuid,
+    share::{Credentials, LinkExpiry, LinkOperation, valid_asset_id},
 };
 use axum::{body::to_bytes, extract::Request, response::Response};
 use http_body_util::{BodyExt, LengthLimitError};
@@ -52,7 +54,7 @@ fn requested_ids(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
     let ids = ids
         .into_iter()
         .map(|id| {
-            id.filter(|s| valid_uuid(s))
+            id.filter(|s| valid_asset_id(s))
                 .ok_or("Invalid asset ID format")
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -63,26 +65,42 @@ fn requested_ids(bytes: &[u8]) -> Result<Vec<String>, &'static str> {
     Ok(ids)
 }
 
+fn reserve_download(
+    app: &App,
+    access: &crate::share::AuthorizedLink,
+) -> Result<DownloadPermit, Response> {
+    app.transfers
+        .download(&access.link.id, access.credentials.share())
+        .ok_or_else(|| error(429, "Too many active downloads for this share"))
+}
+
+fn hold_until_sent(response: Response, guard: impl Send + Sync + 'static) -> Response {
+    response.map(|body| {
+        axum::body::Body::new(body.map_err(move |err| {
+            let _keep_alive = &guard;
+            err
+        }))
+    })
+}
+
 struct Selection {
+    permit: DownloadPermit,
     share_id: String,
     filename: String,
     assets: Vec<model::Asset>,
     credentials: Credentials,
-    access_until: Option<chrono::DateTime<chrono::FixedOffset>>,
+    expiry: LinkExpiry,
 }
 
 impl Selection {
     async fn load(app: &App, c: &Credentials, ids: &[String]) -> Result<Self, Response> {
         let access = app.authorize_link(c, LinkOperation::Download).await?;
+        let permit = reserve_download(app, &access)?;
         let link = access.link;
         let credentials = access.credentials;
-        let access_until = link.access_deadline();
-        let mut album = link.album;
-        let members = if link.r#type == "ALBUM" {
-            let id = album
-                .as_ref()
-                .map(|a| a.id.as_str())
-                .filter(|id| !id.is_empty())
+        let (album, members) = if link.is_album() {
+            let id = link
+                .album_id()
                 .ok_or_else(|| crate::immich::ApiError::Internal.response())?;
             let mut current = app
                 .upstream
@@ -90,22 +108,22 @@ impl Selection {
                 .await
                 .map_err(|e| e.response())?;
             let members = current.assets.take();
-            album = Some(current);
-            members
+            (Some(current), members)
         } else {
-            link.assets
+            (link.album, link.assets)
         };
         Ok(Self {
+            permit,
             share_id: link.id,
             filename: names::archive_name(album.as_ref().map_or("", |a| &a.album_name)),
             credentials,
-            access_until,
+            expiry: link.expiry,
             assets: members.unwrap_or_default(),
         })
     }
 
     fn available(&self) -> impl Iterator<Item = &model::Asset> {
-        self.assets.iter().filter(|asset| !asset.is_trashed)
+        self.assets.iter().filter(|asset| asset.visible())
     }
 
     fn for_archive(&self, ids: &[String]) -> Option<Vec<archive::Asset>> {
@@ -166,7 +184,7 @@ pub async fn create(app: App, c: Credentials, req: Request) -> Response {
         selection.share_id,
         selection.filename,
         ids,
-        selection.access_until,
+        selection.expiry,
     ) else {
         return error(429, "Too many retained download jobs, try again later");
     };
@@ -174,24 +192,28 @@ pub async fn create(app: App, c: Credentials, req: Request) -> Response {
     tokio::spawn(async move {
         let result = background(archive::build(&app, &c, &id, assets)).await;
         app.downloads.finish(id, result, Duration::from_secs(600));
-        drop(slot);
+        drop((slot, selection.permit));
     });
     response
 }
 
-async fn authorized_job(app: &App, c: &Credentials, id: &str) -> Result<jobs::Job, Response> {
+async fn authorized_job(
+    app: &App,
+    c: &Credentials,
+    id: &str,
+) -> Result<(jobs::Job, DownloadPermit), Response> {
     let job = app
         .downloads
-        .lookup(id, c)
+        .for_delivery(id, c)
         .map_err(|(code, message)| error(code, message))?;
     let selection = background(Selection::load(app, c, &job.asset_ids)).await?;
     if job.share_id.as_ref() != selection.share_id || !selection.contains_all(&job.asset_ids) {
         return Err(error(404, "Job not found"));
     }
-    Ok(job)
+    Ok((job, selection.permit))
 }
 
-pub async fn status(app: App, c: Credentials, _: Request, id: &str) -> Response {
+pub async fn status(app: App, c: Credentials, id: &str) -> Response {
     match app.downloads.progress(id, &c) {
         Ok(status) => json(200, &status),
         Err((code, message)) => error(code, message),
@@ -199,19 +221,13 @@ pub async fn status(app: App, c: Credentials, _: Request, id: &str) -> Response 
 }
 
 pub async fn file(app: App, c: Credentials, req: Request, id: &str) -> Response {
-    let job = match authorized_job(&app, &c, id).await {
+    let (job, permit) = match authorized_job(&app, &c, id).await {
         Ok(job) => job,
         Err(response) => return response,
     };
     let jobs::State::Ready(path) = job.state else {
         return error(409, "Job not ready");
     };
-    serve::zip(&path.path, &job.filename, req)
-        .await
-        .map(|body| {
-            axum::body::Body::new(body.map_err(move |err| {
-                let _keep_file_until_body_drops = &path;
-                err
-            }))
-        })
+    let response = serve::zip(&path.path, &job.filename, req).await;
+    hold_until_sent(response, (path, permit))
 }

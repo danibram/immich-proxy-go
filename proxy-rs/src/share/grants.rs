@@ -118,19 +118,22 @@ impl MediaGrants {
         }
     }
 
-    pub(super) fn lookup(&self, c: &UpstreamAccess, now: Instant) -> bool {
+    pub(super) fn deadline(&self, c: &UpstreamAccess, now: Instant) -> Option<Instant> {
         let key = Self::key(c);
         let state = self.0.lock().unwrap();
-        let Some(grant) = state.entries.get(&key) else {
-            return false;
-        };
+        let grant = state.entries.get(&key)?;
         if now >= grant.until {
-            return false;
+            return None;
         }
         if let Some(login) = &grant.login {
             c.use_cached_login(login.clone());
         }
-        true
+        Some(grant.until)
+    }
+
+    #[cfg(test)]
+    fn lookup(&self, c: &UpstreamAccess, now: Instant) -> bool {
+        self.deadline(c, now).is_some()
     }
 
     pub(super) fn remember(

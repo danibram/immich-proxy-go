@@ -85,7 +85,8 @@ def comparable(reply, method, job_id=None, terminal=None):
 @contextlib.contextmanager
 def serve(binary, work, version, profile="open"):
     work.mkdir()
-    fixture = Fixture(version)
+    hardened = profile == "security"
+    fixture = Fixture(version, header_only=hardened)
     thread = threading.Thread(target=fixture.serve_forever, daemon=True)
     thread.start()
     try:
@@ -114,11 +115,17 @@ options:
   protected_media_cache_ttl: 45
   max_zoom_quality: fullsize
   allow_download: {str(not restricted).lower()}
-  show_metadata: {str(not restricted).lower()}
+  show_metadata: {str(not restricted and not hardened).lower()}
+  require_metadata_for_files: {str(hardened).lower()}
   max_download_quality: {"preview" if profile == "preview" else "original"}
 security:
   cookie_secret: local-fixture-secret
   force_secure_cookies: true
+  session_ttl_seconds: {45 if hardened else 86400}
+  legacy_password_query: {str(not hardened).lower()}
+  validate_upload_content: {str(hardened).lower()}
+  media_grant_ttl_seconds: {10 if hardened else 300}
+  protected_media_grant_ttl_seconds: {0 if hardened else 300}
   enable_hsts: true
   hotlink_protection: {str(restricted).lower()}
   chunked_upload_enabled: {str(not restricted).lower()}

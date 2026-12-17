@@ -7,7 +7,6 @@ use std::{
 };
 
 use axum::{body::Body, http::StatusCode};
-use chrono::{DateTime, FixedOffset, Utc};
 use futures_util::StreamExt;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -22,7 +21,8 @@ use super::{
 
 use crate::{
     quota::{DiskQuota, Reservation},
-    share::{ShareOwner, ShareRef},
+    share::{LinkExpiry, ShareOwner, ShareRef},
+    transfer::TransferKey,
 };
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -35,24 +35,19 @@ pub(super) struct Key {
 pub(super) struct Start {
     pub meta: Metadata,
     pub link_id: String,
-    pub expires_at: Option<DateTime<FixedOffset>>,
+    pub expiry: LinkExpiry,
 }
 
 pub(super) struct Session {
     pub meta: Metadata,
     pub chunk_size: u64,
-    pub link_id: String,
-    expires_at: Option<DateTime<FixedOffset>>,
+    pub share: TransferKey,
+    pub(super) expiry: LinkExpiry,
     dir: PathBuf,
     reservations: Mutex<Vec<Reservation>>,
 }
 
 impl Session {
-    pub(super) fn expired(&self) -> bool {
-        self.expires_at
-            .is_some_and(|deadline| Utc::now() >= deadline)
-    }
-
     pub fn chunk(&self, index: u64) -> PathBuf {
         self.dir.join(format!("{index}.chunk"))
     }
@@ -127,8 +122,18 @@ fn chunk_file(name: &str) -> bool {
 
 fn prepare(root: &Path) -> io::Result<()> {
     private_dir(root, true)?;
-    if !fs::symlink_metadata(root)?.is_dir() {
+    let metadata = fs::symlink_metadata(root)?;
+    if !metadata.is_dir() {
         return Err(io::Error::other("Upload spool must be a directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o022 != 0 {
+            return Err(io::Error::other(
+                "Upload spool must belong to the proxy user and deny group and public writes",
+            ));
+        }
     }
     let mut stale = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -164,11 +169,7 @@ impl Spool {
             return Err(io::Error::other("Invalid upload spool limits"));
         }
         prepare(&root)?;
-        let per_share = if per_share == 0 {
-            sessions / 2 + 1
-        } else {
-            per_share
-        };
+        let per_share = crate::transfer::TransferPolicy::upload_slots(sessions, per_share);
         Ok(Arc::new(Self {
             root,
             chunk_size,
@@ -188,7 +189,7 @@ impl Spool {
             .unwrap()
             .extract_if(|_, entry| {
                 !entry.forwarding
-                    && (entry.last_write.elapsed() >= self.ttl || entry.session.expired())
+                    && (entry.last_write.elapsed() >= self.ttl || entry.session.expiry.expired())
             })
             .collect();
         drop(stale);
@@ -199,13 +200,13 @@ impl Spool {
         drop(removed);
     }
 
-    fn create(&self, start: Start) -> Result<Live, Fault> {
+    fn create(&self, start: Start, share: TransferKey) -> Result<Live, Fault> {
         let dir = self.root.join(format!("upload-{}", Uuid::new_v4()));
         private_dir(&dir, false).map_err(|_| Fault::internal("Failed to create upload session"))?;
         let session = Arc::new(Session {
             meta: start.meta,
-            link_id: start.link_id,
-            expires_at: start.expires_at,
+            share,
+            expiry: start.expiry,
             dir,
             chunk_size: self.chunk_size,
             reservations: Mutex::default(),
@@ -223,21 +224,27 @@ impl Spool {
     pub fn begin(&self, key: Key, range: Range, start: Option<Start>) -> Result<Write<'_>, Fault> {
         let mut live = self.live.lock().unwrap();
         if live.get(&key).is_some_and(|entry| {
-            !entry.forwarding && (entry.last_write.elapsed() >= self.ttl || entry.session.expired())
+            !entry.forwarding
+                && (entry.last_write.elapsed() >= self.ttl || entry.session.expiry.expired())
         }) {
             live.remove(&key);
         }
         if !live.contains_key(&key) {
             let start = start.ok_or_else(Fault::missing)?;
+            let share = TransferKey::new(&start.link_id, &key.share);
             if live.len() >= self.sessions
-                || live.keys().filter(|k| k.share == key.share).count() >= self.per_share
+                || live
+                    .values()
+                    .filter(|entry| entry.session.share == share)
+                    .count()
+                    >= self.per_share
             {
                 return Err(Fault::new(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many uploads in progress, try again shortly",
                 ));
             }
-            live.insert(key.clone(), self.create(start)?);
+            live.insert(key.clone(), self.create(start, share)?);
         }
         let entry = live.get_mut(&key).unwrap();
         if entry.forwarding {
@@ -246,7 +253,7 @@ impl Spool {
                 "Upload is being forwarded",
             ));
         }
-        if entry.session.expired() {
+        if entry.session.expiry.expired() {
             live.remove(&key);
             return Err(Fault::missing());
         }
@@ -364,7 +371,7 @@ impl Drop for Forward<'_> {
         else {
             return;
         };
-        if self.retry && self.session.count() > 1 && !self.session.expired() {
+        if self.retry && self.session.count() > 1 && !self.session.expiry.expired() {
             entry.forwarding = false;
             entry.last_write = Instant::now();
         } else {
@@ -421,7 +428,7 @@ impl<'a> Write<'a> {
         let mut live = self.spool.live.lock().unwrap();
         let entry = live
             .get_mut(&self.key)
-            .filter(|e| Arc::ptr_eq(&e.session, &self.session) && !e.session.expired())
+            .filter(|e| Arc::ptr_eq(&e.session, &self.session) && !e.session.expiry.expired())
             .ok_or_else(Fault::missing)?;
         if self.cancel.has_changed().unwrap_or(true) {
             return Err(Fault::missing());

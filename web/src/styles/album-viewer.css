@@ -329,6 +329,16 @@ html::view-transition-new(viewer-photo) {
   object-fit: contain;
 }
 
+.app-share .album .vid-disabled {
+  position: absolute;
+  max-width: 80%;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.78);
+  color: white;
+  text-align: center;
+}
+
 .app-share .album .vid-dock {
   position: absolute;
   left: 0;

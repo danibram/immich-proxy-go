@@ -8,7 +8,7 @@ use serde::{
 use serde_json::Value;
 use std::borrow::Cow;
 
-use crate::immich::ApiError;
+use crate::{immich::ApiError, share::LinkExpiry};
 
 #[derive(Clone, Serialize)]
 #[serde(transparent)]
@@ -96,27 +96,34 @@ pub(crate) fn decode<T: DeserializeOwned>(mut value: Value) -> Result<T, ApiErro
     serde_json::from_value(value).map_err(|_| ApiError::Internal)
 }
 
+fn serialize_expiry<S: serde::Serializer>(
+    expiry: &LinkExpiry,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    expiry.0.map(Timestamp::from_time).serialize(serializer)
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct SharedLink {
     pub(crate) id: String,
     key: String,
     pub(crate) r#type: String,
-    user_id: String,
+    #[serde(skip_deserializing)]
+    user_id: &'static str,
     created_at: Timestamp,
-    expires_at: Option<Timestamp>,
+    #[serde(rename = "expiresAt", serialize_with = "serialize_expiry")]
+    pub(crate) expiry: LinkExpiry,
     pub(crate) allow_upload: bool,
     pub(crate) allow_download: bool,
+    #[serde(skip_deserializing)]
+    pub(crate) allow_playback: bool,
     pub(crate) show_metadata: bool,
     #[serde(skip_serializing_if = "zero")]
     pub(crate) download_quality: String,
     #[serde(skip_serializing_if = "zero")]
     pub(crate) zoom_quality: String,
     description: String,
-    #[serde(skip_serializing_if = "zero")]
-    password: String,
-    #[serde(skip_serializing_if = "zero")]
-    token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) album: Option<Album>,
     pub(crate) assets: Option<Vec<Asset>>,
@@ -139,9 +146,12 @@ pub(crate) struct Album {
     end_date: Option<Timestamp>,
     pub(crate) assets: Option<Vec<Asset>>,
     pub(crate) asset_count: i64,
-    owner: Option<User>,
-    owner_id: String,
-    album_users: Option<Vec<AlbumUser>>,
+    #[serde(skip_deserializing)]
+    owner: (),
+    #[serde(skip_deserializing)]
+    owner_id: &'static str,
+    #[serde(skip_deserializing)]
+    album_users: (),
     is_activity_enabled: bool,
     order: String,
     last_modified_asset_timestamp: Option<Timestamp>,
@@ -149,20 +159,17 @@ pub(crate) struct Album {
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-struct AlbumUser {
-    user: User,
-    role: String,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
 pub(crate) struct Asset {
     pub(crate) id: String,
-    device_asset_id: String,
-    device_id: String,
-    owner_id: String,
+    #[serde(skip_deserializing)]
+    device_asset_id: &'static str,
+    #[serde(skip_deserializing)]
+    device_id: &'static str,
+    #[serde(skip_deserializing)]
+    owner_id: &'static str,
     pub(crate) r#type: String,
-    original_path: String,
+    #[serde(skip_deserializing)]
+    original_path: &'static str,
     pub(crate) original_file_name: String,
     #[serde(skip_serializing_if = "zero")]
     pub(crate) original_mime_type: String,
@@ -184,77 +191,17 @@ pub(crate) struct Asset {
     live_photo_video_id: Option<String>,
     #[serde(skip_serializing_if = "empty_list")]
     people: Option<Vec<Person>>,
-    checksum: String,
+    #[serde(skip_deserializing)]
+    checksum: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     stack: Option<Stack>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    duplicate_id: Option<String>,
     has_metadata: bool,
 }
 
-impl SharedLink {
-    pub(crate) fn remaining_access(
-        &self,
-        maximum: std::time::Duration,
-    ) -> Option<std::time::Duration> {
-        if self.expires_at.is_none() {
-            return Some(maximum);
-        }
-        (self.access_deadline()? - chrono::Utc::now().fixed_offset())
-            .to_std()
-            .ok()
-    }
-
-    pub(crate) fn access_deadline(&self) -> Option<DateTime<FixedOffset>> {
-        DateTime::parse_from_rfc3339(&self.expires_at.as_ref()?.0).ok()
-    }
-
-    pub(crate) fn expired(&self) -> bool {
-        self.access_deadline()
-            .is_some_and(|t| t < chrono::Utc::now())
-    }
-
-    pub(crate) fn redact(&mut self) {
-        self.token.clear();
-        self.password.clear();
-        self.user_id.clear();
-        redact_assets(&mut self.assets, self.show_metadata);
-        if let Some(album) = &mut self.album {
-            album.owner = None;
-            album.owner_id.clear();
-            album.album_users = None;
-            redact_assets(&mut album.assets, self.show_metadata);
-        }
-    }
-}
-
-fn redact_assets(assets: &mut Option<Vec<Asset>>, metadata: bool) {
-    assets.get_or_insert_with(Vec::new).retain_mut(|asset| {
-        if asset.is_trashed {
-            return false;
-        }
-        asset.redact(metadata);
-        true
-    });
-}
-
 impl Asset {
-    pub(crate) fn redact(&mut self, metadata: bool) {
-        self.original_path.clear();
-        self.owner_id.clear();
-        self.device_id.clear();
-        self.device_asset_id.clear();
-        self.checksum.clear();
-        self.duplicate_id = None;
-        if metadata {
-            if let Some(exif) = &mut self.exif_info {
-                exif.latitude = 0.0;
-                exif.longitude = 0.0;
-            }
-        } else {
-            self.exif_info = None;
-            self.people = None;
-        }
+    pub(crate) fn hide_metadata(&mut self) {
+        self.exif_info = None;
+        self.people = None;
     }
 }
 
@@ -290,10 +237,6 @@ struct ExifInfo {
     #[serde(skip_serializing_if = "zero")]
     exposure_time: String,
     #[serde(skip_serializing_if = "zero")]
-    latitude: f64,
-    #[serde(skip_serializing_if = "zero")]
-    longitude: f64,
-    #[serde(skip_serializing_if = "zero")]
     city: String,
     #[serde(skip_serializing_if = "zero")]
     state: String,
@@ -305,17 +248,6 @@ struct ExifInfo {
     projection_type: String,
     #[serde(skip_serializing_if = "zero")]
     rating: f64,
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct User {
-    id: String,
-    email: String,
-    name: String,
-    profile_image_path: String,
-    avatar_color: String,
-    profile_changed_at: Timestamp,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -382,10 +314,7 @@ mod tests {
         assert_eq!(data["assets"][2]["id"], "last");
         assert_eq!(data["assets"][2]["people"][0]["name"], "");
         assert!(data["album"]["assets"].is_null());
-        assert_eq!(
-            data["album"]["albumUsers"][0],
-            data["album"]["albumUsers"][1]
-        );
+        assert!(data["album"]["albumUsers"].is_null());
         let empty: SharedLink = decode(json!({"assets": []})).unwrap();
         assert_eq!(serde_json::to_value(empty).unwrap()["assets"], json!([]));
     }

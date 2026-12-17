@@ -1,19 +1,16 @@
 mod config;
 mod download;
+mod immich;
 mod middleware;
-mod og;
 mod quota;
 mod request_log;
 mod server;
+mod share;
 mod static_files;
+mod transfer;
 mod upload;
 
-mod immich;
-mod share;
-use axum::{
-    http::{StatusCode, header},
-    response::{IntoResponse, Response},
-};
+use server::response::{error, json};
 use std::{path::PathBuf, sync::Arc};
 
 pub type App = Arc<AppState>;
@@ -24,6 +21,7 @@ pub struct AppState {
     pub web_dir: PathBuf,
     pub upstream: immich::Upstream,
     pub uploads: upload::Store,
+    transfers: transfer::TransferPolicy,
     pub downloads: download::Jobs,
 }
 
@@ -47,6 +45,7 @@ impl AppState {
             mib(limits.max_zip_size),
         );
         Ok(Arc::new(Self {
+            transfers: transfer::TransferPolicy::new(limits.max_concurrent_downloads_per_share),
             config,
             web_dir,
             upstream,
@@ -55,37 +54,6 @@ impl AppState {
             downloads,
         }))
     }
-}
-
-pub fn valid_uuid(id: &str) -> bool {
-    id.len() == 36
-        && id.bytes().enumerate().all(|(i, b)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                b == b'-'
-            } else {
-                b.is_ascii_hexdigit()
-            }
-        })
-}
-
-pub fn error(code: u16, text: &str) -> Response {
-    (
-        StatusCode::from_u16(code).unwrap(),
-        [("x-content-type-options", "nosniff")],
-        format!("{text}\n"),
-    )
-        .into_response()
-}
-
-pub fn json(code: u16, body: &impl serde::Serialize) -> Response {
-    let mut bytes = serde_json::to_vec(body).expect("serializable JSON value");
-    bytes.push(b'\n');
-    (
-        StatusCode::from_u16(code).unwrap(),
-        [(header::CONTENT_TYPE, "application/json")],
-        bytes,
-    )
-        .into_response()
 }
 
 #[tokio::main]

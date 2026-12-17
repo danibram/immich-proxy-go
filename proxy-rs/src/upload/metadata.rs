@@ -87,7 +87,7 @@ pub(super) struct Metadata {
     pub modified: String,
 }
 
-fn filename(value: &str) -> Option<&str> {
+pub(super) fn filename(value: &str) -> Option<&str> {
     let name = value
         .trim()
         .trim_end_matches(['/', '\\'])
@@ -114,8 +114,17 @@ fn timestamp(value: &str) -> String {
 
 impl Metadata {
     pub fn parse(headers: &HeaderMap, size: u64) -> Result<Self, Fault> {
-        let name = filename(header(headers, "x-upload-filename"))
-            .ok_or_else(|| Fault::bad("Invalid or missing X-Upload-Filename"))?;
+        let invalid_name = || Fault::bad("Invalid or missing X-Upload-Filename");
+        let decoded;
+        let raw = if let Some(encoded) = headers.get("x-upload-filename-utf8") {
+            decoded = percent_encoding::percent_decode(encoded.as_bytes())
+                .decode_utf8()
+                .map_err(|_| invalid_name())?;
+            decoded.as_ref()
+        } else {
+            header(headers, "x-upload-filename")
+        };
+        let name = filename(raw).ok_or_else(invalid_name)?;
         let mime = header(headers, "x-upload-content-type")
             .parse::<mime_guess::Mime>()
             .ok()

@@ -120,6 +120,7 @@ options:
   max_download_quality: original # preview, fullsize, original
   max_zoom_quality: preview      # preview, fullsize
   show_metadata: true
+  require_metadata_for_files: false
   share_media_cache_ttl: 0       # >0: CDN/browser-cache public-share thumbnails (see Edge caching below)
   protected_media_cache_ttl: 0   # >0: browser-only cache for password-share thumbnails
 
@@ -157,10 +158,13 @@ Predefined profiles are available in [config/profiles/README.md](config/profiles
 - `config/profiles/family-upload.yaml`
 - `config/profiles/strict.yaml`
 
-Upload behavior note:
-- Uploads are enabled/disabled per shared link in Immich (`allowUpload`), not by a global proxy toggle.
-- Downloads are allowed only when both proxy config and shared link allow them.
-- Metadata is shown only when both proxy config (`show_metadata`) and shared link (`showMetadata`) allow it.
+Immich controls upload access for each link. Downloads require permission from both the proxy and Immich. Each share has three concurrent download slots by default, including ZIP preparation and delivery. A key and a slug that identify the same Immich link share both the download limit and the chunked upload quota.
+
+Hiding gallery metadata leaves embedded EXIF in the file. Set `options.require_metadata_for_files: true` to block downloads, full-size views and video playback whenever either side hides metadata. The viewer shows a poster and explains why playback is disabled. Thumbnails and previews remain available. The proxy passes their bytes through from Immich.
+
+The gallery reserves 4 KiB for multipart headers on direct uploads. It switches to chunks near the size limit when available. Chunked uploads support UTF-8 filenames.
+
+The [strict HTTPS profile](config/profiles/strict.yaml) enables this restriction and checks upload signatures. It also checks media access with Immich on every request. Read the [configuration guide](docs/specs/config.md#security) before enabling it on an existing installation.
 
 ### Environment Variables
 
@@ -249,13 +253,10 @@ let a CDN cache them at the edge:
 
 ```yaml
 options:
-  share_media_cache_ttl: 86400   # or env IPP_OPTIONS_SHARE_MEDIA_CACHE_TTL
+  share_media_cache_ttl: 30   # or env IPP_OPTIONS_SHARE_MEDIA_CACHE_TTL
 ```
 
-The proxy then sends `Cache-Control: public, max-age=…` for thumbnails of
-**public** shares only. Password-protected shares always stay `no-store`, so a
-CDN can never serve their images to a visitor who lacks the password. Originals
-and video remain uncached (they are downloads, not repeat views).
+The proxy lets shared caches store public thumbnails only. It caps the advertised lifetime at the time left on the media grant, link and session. The default grant lasts 60 seconds for public links and 15 seconds for protected links. Both thumbnail caches default to `no-store`. Full-size views, downloads and video use `no-store` regardless of these settings.
 
 The web viewer requests thumbnails with an image extension in the path —
 `…/thumbnail.webp?size=thumbnail` and `…/thumbnail.jpg?size=preview` — because
@@ -286,8 +287,7 @@ extensionless `…/thumbnail` path, which keeps working) or CDNs with
 For **password-protected** shares, `options.protected_media_cache_ttl` lets the
 authenticated visitor's *own browser* cache thumbnails without exposing them to
 shared caches: the proxy sends `Cache-Control: private, max-age=…`, which
-Cloudflare (a shared cache) will not store but the browser will. This speeds up
-re-scrolling within a session at zero leak risk. It is off by default.
+Cloudflare (a shared cache) will not store but the browser will. A browser may reuse a cached response until its lifetime ends, even if the owner revokes the link earlier. Keep both cache settings at zero for sensitive shares.
 
 ## Open Source
 

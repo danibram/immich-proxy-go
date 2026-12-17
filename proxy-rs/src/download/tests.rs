@@ -73,8 +73,7 @@ async fn start(app: &App, ids: &[&str]) -> String {
 async fn until(app: &App, id: &str, condition: impl Fn(&Value) -> bool) -> Value {
     timeout(Duration::from_secs(5), async {
         loop {
-            let value =
-                json_body(status(app.clone(), credentials("album"), request(""), id).await).await;
+            let value = json_body(status(app.clone(), credentials("album"), id).await).await;
             if condition(&value) {
                 return value;
             }
@@ -167,12 +166,7 @@ async fn album_job_reports_progress_and_serves_every_entry_in_order() {
             std::time::Instant::now(),
         ),
     ] {
-        assert_eq!(
-            status(app.clone(), other.clone(), request(""), &id)
-                .await
-                .status(),
-            404
-        );
+        assert_eq!(status(app.clone(), other.clone(), &id).await.status(), 404);
         assert_eq!(
             file(app.clone(), other, request(""), &id).await.status(),
             404
@@ -333,6 +327,37 @@ fn validates_request_ids_before_contacting_upstream() {
 }
 
 #[test]
+fn password_owned_jobs_require_the_same_password_for_progress_and_delivery() {
+    let jobs = Jobs::new(1, DiskQuota::new(1024, 0), 512);
+    let access = crate::share::ShareAccess::default();
+    let visitor = |password: &str| {
+        let headers = HeaderMap::from_iter([(
+            http::HeaderName::from_static("x-immich-share-password"),
+            password.parse().unwrap(),
+        )]);
+        access
+            .sessions
+            .resolve(crate::share::ShareRef::Slug("album".into()), &headers)
+            .0
+    };
+    let id = jobs
+        .create(
+            &visitor("first"),
+            "link".into(),
+            "photos.zip".into(),
+            vec![ONE.into(), TWO.into()],
+            LinkExpiry::default(),
+        )
+        .unwrap();
+    assert!(jobs.progress(&id, &visitor("first")).is_ok());
+    assert!(jobs.for_delivery(&id, &visitor("first")).is_ok());
+    for visitor in [visitor("second"), credentials("album")] {
+        assert_eq!(jobs.progress(&id, &visitor).unwrap_err().0, 404);
+        assert_eq!(jobs.for_delivery(&id, &visitor).err().unwrap().0, 404);
+    }
+}
+
+#[test]
 fn local_progress_respects_the_share_deadline() {
     let jobs = Jobs::new(1, DiskQuota::new(1024, 0), 512);
     let owner = credentials("album");
@@ -342,7 +367,7 @@ fn local_progress_respects_the_share_deadline() {
             String::new(),
             "album.zip".into(),
             vec![ONE.into(), TWO.into()],
-            Some(chrono::Utc::now().fixed_offset()),
+            LinkExpiry(Some(chrono::Utc::now().fixed_offset())),
         )
         .unwrap();
     assert_eq!(jobs.progress(&job, &owner).unwrap_err().0, 410);
@@ -359,7 +384,7 @@ async fn retention_releases_the_completed_zip_and_keeps_failed_jobs() {
             String::new(),
             "a.zip".into(),
             vec![ONE.into(), TWO.into()],
-            None,
+            LinkExpiry::default(),
         )
         .unwrap();
     let zip = tempfile::NamedTempFile::new_in(&dir)
@@ -380,7 +405,7 @@ async fn retention_releases_the_completed_zip_and_keeps_failed_jobs() {
             String::new(),
             "b.zip".into(),
             vec![ONE.into(), TWO.into()],
-            None,
+            LinkExpiry::default(),
         )
         .unwrap();
     jobs.finish(
@@ -389,7 +414,7 @@ async fn retention_releases_the_completed_zip_and_keeps_failed_jobs() {
         Duration::from_secs(60),
     );
     timeout(Duration::from_secs(2), async {
-        while jobs.lookup(&ready, &owner).is_ok() {
+        while jobs.for_delivery(&ready, &owner).is_ok() {
             sleep(Duration::from_millis(2)).await;
         }
     })
@@ -397,11 +422,11 @@ async fn retention_releases_the_completed_zip_and_keeps_failed_jobs() {
     .unwrap();
     assert!(!path.exists());
     assert_eq!(jobs.quota.used(), 0);
-    let failed_status = jobs.lookup(&failed, &owner).unwrap().status(&failed);
+    let failed_status = jobs.for_delivery(&failed, &owner).unwrap().status(&failed);
     assert_eq!(failed_status["status"], "failed");
     assert_eq!(failed_status["error"], "Failed to prepare download");
     assert_eq!(
-        jobs.lookup("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", &owner)
+        jobs.for_delivery("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", &owner)
             .err()
             .unwrap()
             .0,
@@ -436,6 +461,10 @@ fn filenames_use_headers_or_mime() {
             "attachment; filename=x; filename*=UTF-8''%C3%B1.png"
         ),
         "ñ.png"
+    );
+    assert_eq!(
+        entry_name(ONE, "photo.heic", "", true, "image/png; charset=utf-8", ""),
+        "photo.png"
     );
     assert_eq!(
         entry_name(ONE, "", "video/webm", false, "", "invalid"),
@@ -949,4 +978,24 @@ async fn zip_charges_staging_output_and_open_responses_against_storage_limits() 
     assert_eq!(quota.used(), len);
     drop(response);
     assert_eq!(quota.used(), 0);
+}
+
+#[tokio::test]
+async fn an_open_original_holds_a_slot_for_the_same_immich_link_until_cancelled() {
+    let router = Router::new()
+        .route(
+            "/api/shared-links/me",
+            get(|| async {
+                Json(json!({"id":"shared-id", "type":"INDIVIDUAL","allowDownload":true}))
+            }),
+        )
+        .route("/api/assets/{id}/original", get(|| async { "file" }));
+    let mut app = fixture(router, "original", true).await;
+    Arc::get_mut(&mut app).unwrap().transfers = crate::transfer::TransferPolicy::new(1);
+    let response = original(app.clone(), credentials("album"), ONE).await;
+    assert_eq!(response.status(), 200);
+    let blocked = create(app.clone(), credentials("alias"), selection(&[ONE, TWO])).await;
+    assert_eq!(blocked.status(), 429);
+    drop(response);
+    assert_eq!(original(app, credentials("alias"), ONE).await.status(), 200);
 }

@@ -211,6 +211,7 @@ pub fn cors(req: &Request, origins: &[String], public_url: &str) -> HeaderMap {
             "Content-Range",
             "X-Upload-Id",
             "X-Upload-Filename",
+            "X-Upload-Filename-UTF8",
             "X-Upload-Content-Type",
             "X-Upload-Created-At",
             "X-Upload-Modified-At",
@@ -463,7 +464,7 @@ mod tests {
 
     #[test]
     fn chunk_preflight_requires_an_allowed_origin_and_known_headers() {
-        let headers = "content-range, x-upload-id, x-upload-filename, x-upload-content-type, x-upload-created-at, x-upload-modified-at, x-upload-checksum";
+        let headers = "content-range, x-upload-id, x-upload-filename, x-upload-filename-utf8, x-upload-content-type, x-upload-created-at, x-upload-modified-at, x-upload-checksum";
         let origin = "https://gallery.example";
         let preflight = |site: &str, requested: &str| {
             let req = http::Request::builder()

@@ -4,7 +4,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use axum::response::Response;
 use futures_util::{StreamExt, stream};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use http_body_util::BodyExt;
@@ -12,16 +11,16 @@ use reqwest::{Body, Client, RequestBuilder};
 use serde_json::json;
 
 mod admission;
-pub(crate) use admission::background;
 mod authorization;
 pub(crate) mod model;
 mod timeline;
 mod transfers;
-use crate::{error, share::ShareRef};
+use crate::share::{LinkExpiry, ShareRef};
+pub(crate) use admission::background;
 use authorization::AccessChange;
 pub(crate) use authorization::{CheckedShare, RejectedShare, Revocation, UpstreamAccess};
 pub(crate) use timeline::valid_month;
-pub(crate) use transfers::{Media, ThumbnailSize};
+pub(crate) use transfers::{Media, ThumbnailSize, UploadError, UploadReceipt};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ApiError {
@@ -35,27 +34,7 @@ pub enum ApiError {
     Internal,
 }
 
-impl ApiError {
-    pub fn response(self) -> Response {
-        match self {
-            Self::Password => crate::json(401, &json!({"passwordRequired":true})),
-            Self::Forbidden => error(403, "Access denied"),
-            Self::Link | Self::Expired => error(404, "Shared link not found or expired"),
-            Self::Asset => error(404, "Asset not found"),
-            Self::Busy => {
-                let mut response = error(503, "Immich request capacity reached");
-                response
-                    .headers_mut()
-                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-                response
-            }
-            Self::Unavailable => error(502, "Unable to reach Immich upstream"),
-            Self::Internal => error(500, "Internal server error"),
-        }
-    }
-}
-
-pub(crate) enum ShareReadError {
+enum ShareReadError {
     StalePassword,
     Upstream(ApiError),
 }
@@ -67,14 +46,14 @@ impl From<ApiError> for ShareReadError {
 }
 
 impl ShareReadError {
-    pub(crate) fn into_api_error(self) -> ApiError {
+    fn into_api_error(self) -> ApiError {
         match self {
             Self::StalePassword => ApiError::Internal,
             Self::Upstream(error) => error,
         }
     }
 
-    pub(crate) fn is_stale_password(message: &str) -> bool {
+    fn is_stale_password(message: &str) -> bool {
         message.contains("shared link is not password protected")
     }
 }
@@ -98,23 +77,14 @@ pub(crate) struct Login {
 pub(crate) struct MediaAccess {
     #[serde(default)]
     pub(crate) id: String,
-    expires_at: Option<chrono::DateTime<chrono::FixedOffset>>,
-}
-
-impl MediaAccess {
-    pub(crate) fn remaining_access(&self, default: Duration) -> Result<Duration, ApiError> {
-        match self.expires_at {
-            Some(end) => (end - chrono::Utc::now().fixed_offset())
-                .to_std()
-                .map_err(|_| ApiError::Link),
-            None => Ok(default),
-        }
-    }
+    #[serde(default, rename = "expiresAt")]
+    pub(crate) expiry: LinkExpiry,
 }
 
 pub struct Upstream {
     admission: admission::Admission,
     base: String,
+    legacy_password_query: bool,
     api_reads: Client,
     media_reads: Client,
     media_redirect_origins: HashSet<url::Origin>,
@@ -188,6 +158,7 @@ impl Upstream {
                 limits.upstream_requests_per_second,
             ),
             base: base.trim_end_matches('/').to_owned(),
+            legacy_password_query: limits.legacy_password_query,
             api_reads: client().timeout(API_TIMEOUT).build()?,
             media_reads: client().read_timeout(Duration::from_secs(60)).build()?,
             writes: client().build()?,
@@ -211,7 +182,7 @@ impl Upstream {
         let mut builder = client
             .request(method, format!("{}{path}", self.base))
             .query(&[(param, c.share.value())]);
-        if !c.password.is_empty() {
+        if self.legacy_password_query && !c.password.is_empty() {
             builder = builder.query(&[("password", &c.password)]);
         }
         Self::with_share_headers(builder, c)
@@ -298,7 +269,7 @@ impl Upstream {
         Ok((state, None))
     }
 
-    pub(crate) async fn supports_login(&self, c: &UpstreamAccess) -> Result<bool, ApiError> {
+    async fn supports_login(&self, c: &UpstreamAccess) -> Result<bool, ApiError> {
         if let Some((expires, value)) = *self.login_support.lock().unwrap()
             && Instant::now() < expires
         {
@@ -540,7 +511,7 @@ impl Upstream {
         change: AccessChange,
     ) -> CheckedShare<model::SharedLink> {
         CheckedShare {
-            change: if link.expired() {
+            change: if link.expiry.expired() {
                 AccessChange::Expired
             } else {
                 change
@@ -611,6 +582,29 @@ impl Upstream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn header_only_authentication_omits_password_from_immich_url() {
+        let mut security = crate::config::Config::default().security;
+        security.legacy_password_query = false;
+        let upstream = Upstream::new("http://localhost", &[], &security).unwrap();
+        let access = UpstreamAccess::new(ShareRef::Key("link".into()), "test-password".into());
+        let request = upstream
+            .builder(
+                &upstream.api_reads,
+                Method::GET,
+                "/api/shared-links/me",
+                &access,
+            )
+            .build()
+            .unwrap();
+        assert_eq!(request.url().query(), Some("key=link"));
+        assert_eq!(
+            request.headers()["x-immich-share-password"],
+            "test-password"
+        );
+    }
+
     use axum::{
         Router,
         extract::Path,

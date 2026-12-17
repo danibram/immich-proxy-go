@@ -56,7 +56,7 @@ def main():
     results = {}
     with tempfile.TemporaryDirectory(prefix="ipp-parity-") as directory:
         for version in (2, 3):
-            for profile in ("open", "restricted", "preview", "limited", "aliases"):
+            for profile in ("open", "restricted", "preview", "limited", "aliases", "security"):
                 with contextlib.ExitStack() as stack:
                     peers = {}
                     logs = {}
@@ -106,6 +106,9 @@ def main():
                                         group("narrow facade", lambda: cases.narrow_facade(peer, cookies[name]))
                                 for share in ("busy", "retry", "failed"):
                                     group("ZIP " + share, lambda: cases.download(peer, share))
+                            elif profile == "security":
+                                if name == "candidate":
+                                    group("security policies", lambda: cases.security(peer))
                             elif profile == "restricted":
                                 group("operator options", lambda: cases.restricted(peer))
                             elif profile == "preview":
@@ -146,7 +149,7 @@ def main():
     for key, verdict in results.items():
         parity = "pending"
         deliberate_change = (
-            key[-1] in ("cookie exchange", "access log", "transfer recovery", "thumbnail limit")
+            key[-1] in ("cookie exchange", "access log", "transfer recovery", "thumbnail limit", "security policies")
             or (key[-1] == "session isolation" and args.legacy_reference_cookies)
             or (key[-1] in ("narrow facade", "bounded_zip", "local_chunks", "paged_gallery") and args.legacy_reference_facade)
         )

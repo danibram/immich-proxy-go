@@ -12,6 +12,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it('shows a poster without requesting playback when the link blocks videos', () => {
+  vi.stubGlobal('ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  });
+  const video = fixtureAsset({ id: 'clip', type: 'VIDEO', fileCreatedAt: '2025-01-01' });
+  const url = vi.spyOn(api, 'getVideoUrl');
+  setLoadedSharedLink(fixtureLink({
+    id: 'gallery', key: 'gallery', type: 'INDIVIDUAL', assets: [video], allowPlayback: false,
+  }));
+  selectAsset(video, 0);
+  const viewer = render(() => <AssetViewer />);
+  expect(viewer.getByText('Video playback is disabled for this link.')).toBeInTheDocument();
+  expect(viewer.container.querySelector('.vid-ctl img')).toHaveAttribute('src', api.getThumbnailUrl('clip', 'preview'));
+  expect(viewer.queryByTestId('viewer-video')).toBeNull();
+  expect(url).not.toHaveBeenCalled();
+  viewer.unmount();
+});
+
 it('discards late photo details when another share contains the same photo', async () => {
   vi.stubGlobal('ResizeObserver', class implements ResizeObserver {
     observe() {}

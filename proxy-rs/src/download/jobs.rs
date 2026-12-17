@@ -1,6 +1,5 @@
 use super::{DiskQuota, archive::Archive};
-use crate::share::{Credentials, ShareOwner, ShareRef};
-use chrono::{DateTime, FixedOffset, Utc};
+use crate::share::{Credentials, LinkExpiry, ShareOwner, ShareRef};
 use digest::CtOutput;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -27,7 +26,7 @@ pub(super) enum State {
 pub(super) struct Job {
     key: CtOutput<Sha256>,
     owner: ShareOwner,
-    access_until: Option<DateTime<FixedOffset>>,
+    expiry: LinkExpiry,
     pub(super) filename: String,
     pub(super) state: State,
     progress: usize,
@@ -88,7 +87,7 @@ impl Jobs {
         share_id: String,
         filename: String,
         asset_ids: Vec<String>,
-        access_until: Option<DateTime<FixedOffset>>,
+        expiry: LinkExpiry,
     ) -> Option<String> {
         let mut jobs = self.entries.lock().unwrap();
         if jobs.len() >= MAX_STORED_JOBS {
@@ -100,7 +99,7 @@ impl Jobs {
                 slot.insert(Job {
                     key: share_digest(c.share()),
                     owner: c.owner(),
-                    access_until,
+                    expiry,
                     filename,
                     share_id: share_id.into(),
                     asset_ids: asset_ids.into(),
@@ -146,13 +145,25 @@ impl Jobs {
         if job.owner != c.owner() {
             return Err((404, "Job not found"));
         }
-        if job.access_until.is_some_and(|until| Utc::now() >= until) {
+        if job.expiry.expired() {
             return Err((410, "Shared link has expired"));
         }
         Ok(job.status(id))
     }
 
-    pub(super) fn lookup(&self, id: &str, c: &Credentials) -> Result<Job, (u16, &'static str)> {
+    pub(super) fn for_delivery(
+        &self,
+        id: &str,
+        c: &Credentials,
+    ) -> Result<Job, (u16, &'static str)> {
+        let job = self.lookup(id, c)?;
+        if job.owner != ShareOwner::Anonymous && job.owner != c.owner() {
+            return Err((404, "Job not found"));
+        }
+        Ok(job)
+    }
+
+    fn lookup(&self, id: &str, c: &Credentials) -> Result<Job, (u16, &'static str)> {
         if id.is_empty() {
             return Err((400, "Job ID required"));
         }

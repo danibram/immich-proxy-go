@@ -11,6 +11,7 @@ options:
   max_download_quality: original
   max_zoom_quality: preview
   show_metadata: true
+  require_metadata_for_files: false
   cache_ttl: 3600
   share_media_cache_ttl: 0
   protected_media_cache_ttl: 0
@@ -24,6 +25,12 @@ security:
   max_zip_size: 2048
   min_free_space: 1024
   password_rate_limit: 5
+  session_ttl_seconds: 86400
+  media_grant_ttl_seconds: 60
+  protected_media_grant_ttl_seconds: 15
+  max_concurrent_downloads_per_share: 3
+  legacy_password_query: true
+  validate_upload_content: false
   max_upload_size: 100
 
   chunked_upload_enabled: true

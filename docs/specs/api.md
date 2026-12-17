@@ -76,12 +76,9 @@ No share context, no authentication, never rate-limited.
 GET /share/{key}/api/shared-links/me
 ```
 
-The SPA's entry point: one call returns everything the gallery needs — the
-share's type and expiry, the **effective** permissions (the proxy intersects
-the Immich link's flags with its own config: `allowDownload`, `showMetadata`,
-`downloadQuality`, `zoomQuality`), album metadata, and the full asset list
-with per-asset aspect ratios that drive the virtual timeline layout. Called
-once on page load and re-fetched after uploads complete.
+The gallery requests the share type, expiry, album metadata and asset list on page load and after uploads. Each asset includes the aspect ratio used for layout. The proxy combines the link permissions with its own settings to return `allowDownload`, `allowUpload`, `allowPlayback`, `showMetadata`, `downloadQuality` and `zoomQuality`.
+
+When `require_metadata_for_files` is enabled and either side hides metadata, the proxy sets `allowPlayback` to false. The gallery shows a poster and skips playback requests.
 
 The gallery checks the same URL with `?accessOnly=1` in the background. Rust
 validates the current credentials with Immich and returns only `id` and
@@ -96,6 +93,7 @@ validates the current credentials with Immich and returns only `id` and
   "expiresAt": "2024-12-31T23:59:59Z",
   "allowUpload": false,
   "allowDownload": true,
+  "allowPlayback": true,
   "showMetadata": true,
   "downloadQuality": "original",
   "zoomQuality": "preview",
@@ -150,8 +148,7 @@ proxy also obtains and caches the upstream share token. Hard rate limit
 ```
 
 Sets the `immich-share-session` cookie for protected links. The session belongs
-to the link used to sign in and expires after 24 hours or when the link expires,
-whichever comes first. Restarting the proxy ends active sessions. Older signed
+to the link used to sign in and ends at link expiry or after `security.session_ttl_seconds`, whichever comes first. The default is 24 hours. Restarting the proxy ends active sessions. Older signed
 password cookies require signing in again.
 
 **Errors**:
@@ -174,7 +171,7 @@ Sanitized per-asset details (EXIF, original filename). Fetched lazily by the
 viewer when the info panel opens — Immich v3 album listings no longer include
 EXIF inline, and fetching it for every asset up front would be wasteful.
 
-**Response**: `200 OK` with the sanitized asset JSON.
+The proxy returns `200 OK` with the sanitized asset JSON. If Immich marks the asset as trashed, the proxy returns `404 Not Found`.
 
 ---
 
@@ -355,7 +352,7 @@ and membership of every selected asset before serving the ZIP.
 GET /share/{key}/api/download/jobs/{jobId}/file
 ```
 
-**Response**: ZIP file with `Content-Disposition: attachment`
+The proxy returns the ZIP with `Content-Disposition: attachment`. For a protected job, the visitor must use the same proxy session or explicit password that started it. A visitor can collect a job started on a public link after signing in if the owner later adds a password. The proxy checks the current link and every selected asset before sending the file.
 
 **Errors**:
 - `404 Not Found`: Job not found
@@ -425,6 +422,8 @@ X-Upload-Created-At: 2026-08-22T10:00:00Z
 X-Upload-Modified-At: 2026-08-22T10:00:00Z
 X-Upload-Checksum: <sha1 hex|base64> (optional; SHA-1 of the whole file)
 ```
+
+For non-ASCII names, send `X-Upload-Filename-UTF8` with percent-encoded UTF-8 bytes instead of `X-Upload-Filename`. For example, `mañana.mp4` becomes `ma%C3%B1ana.mp4`. The proxy prefers the encoded header when both are present. It decodes once before validating the filename. The original header treats percent signs literally.
 
 The proxy binds the upload ID to the share and the session or password that
 started it. Intermediate chunks use this local session until it expires. The

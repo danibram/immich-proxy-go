@@ -1,58 +1,42 @@
-use axum::response::Response;
+use super::{LinkExpiry, privacy::PrivacyPolicy};
+use crate::config::{OptionsConfig, SecurityConfig};
+use std::time::Duration;
 
-use crate::{config::OptionsConfig, error, immich::model::SharedLink};
-
-use super::Credentials;
+#[derive(Clone, Copy, Default)]
+pub(super) struct LinkPermissions {
+    pub(super) download: bool,
+    pub(super) upload: bool,
+    pub(super) metadata: bool,
+    pub(super) expiry: LinkExpiry,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LinkOperation {
     View,
     Gallery,
+    Playback,
     Fullsize,
     Download,
     Upload,
 }
 
-pub(crate) struct AuthorizedLink {
-    pub(crate) link: SharedLink,
-    pub(crate) credentials: Credentials,
-    pub(super) policy: LinkPolicy,
-}
-
 #[derive(Clone, Copy)]
-pub(super) struct LinkPolicy {
-    link_download: bool,
-    upload: bool,
-    expired: bool,
+pub(super) struct AccessPolicy {
+    link: LinkPermissions,
     download_enabled: bool,
     fullsize_enabled: bool,
-    pub(super) show_metadata: bool,
-    download_quality: &'static str,
+    pub(super) privacy: PrivacyPolicy,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Denial {
+pub(crate) enum Denial {
     DownloadsDisabled,
     LinkDisallowsDownload,
     Expired,
     LinkDisallowsUpload,
+    PlaybackDisabled,
     FullsizeDisabled,
     LinkDisallowsFullsize,
-}
-
-impl Denial {
-    pub(super) fn response(self) -> Response {
-        match self {
-            Self::DownloadsDisabled => error(403, "Downloads are disabled"),
-            Self::LinkDisallowsDownload => error(403, "Downloads are disabled for this share"),
-            Self::Expired => error(410, "Shared link has expired"),
-            Self::LinkDisallowsUpload => error(403, "Uploads are not allowed for this shared link"),
-            Self::FullsizeDisabled => error(403, "Full-size viewing is disabled"),
-            Self::LinkDisallowsFullsize => {
-                error(403, "Full-size viewing is disabled for this share")
-            }
-        }
-    }
 }
 
 impl LinkOperation {
@@ -64,95 +48,120 @@ impl LinkOperation {
     }
 }
 
-impl LinkPolicy {
-    pub(super) fn new(link: &SharedLink, options: &OptionsConfig) -> Self {
+impl AccessPolicy {
+    pub(super) fn new(link: LinkPermissions, options: &OptionsConfig) -> Self {
+        let privacy = PrivacyPolicy::new(link.metadata, options);
         Self {
-            link_download: link.allow_download,
-            upload: link.allow_upload,
-            expired: link.expired(),
-            download_enabled: options.allow_download,
-            fullsize_enabled: options.max_zoom_quality == "fullsize",
-            show_metadata: link.show_metadata && options.show_metadata,
-            download_quality: options.download_quality(),
+            link,
+            download_enabled: options.allow_download && privacy.allow_files,
+            fullsize_enabled: options.max_zoom_quality == "fullsize" && privacy.allow_files,
+            privacy,
         }
+    }
+
+    pub(super) fn media_limit(security: &SecurityConfig, protected: bool) -> Duration {
+        Duration::from_secs(if protected {
+            security.protected_media_grant_ttl_seconds
+        } else {
+            security.media_grant_ttl_seconds
+        })
     }
 
     pub(super) fn authorize(self, operation: LinkOperation) -> Result<(), Denial> {
         use LinkOperation::*;
         match operation {
             Download if !self.download_enabled => Err(Denial::DownloadsDisabled),
-            Download if !self.link_download => Err(Denial::LinkDisallowsDownload),
-            _ if self.expired => Err(Denial::Expired),
+            Download if !self.link.download => Err(Denial::LinkDisallowsDownload),
+            _ if self.link.expiry.expired() => Err(Denial::Expired),
+            Playback if !self.privacy.allow_files => Err(Denial::PlaybackDisabled),
             Fullsize if !self.fullsize_enabled => Err(Denial::FullsizeDisabled),
-            Fullsize if !self.link_download => Err(Denial::LinkDisallowsFullsize),
-            Upload if !self.upload => Err(Denial::LinkDisallowsUpload),
+            Fullsize if !self.link.download => Err(Denial::LinkDisallowsFullsize),
+            Upload if !self.link.upload => Err(Denial::LinkDisallowsUpload),
             _ => Ok(()),
         }
     }
 
     pub(super) fn fullsize(self) -> bool {
-        self.fullsize_enabled && self.link_download
+        self.authorize(LinkOperation::Fullsize).is_ok()
     }
 
-    pub(super) fn public_view(self, mut link: SharedLink) -> SharedLink {
-        link.zoom_quality = if self.fullsize() {
-            "fullsize"
-        } else {
-            "preview"
-        }
-        .into();
-        link.show_metadata = self.show_metadata;
-        link.allow_download = self.link_download && self.download_enabled;
-        link.download_quality = self.download_quality.into();
-        link.redact();
-        link
+    pub(super) fn download(self) -> bool {
+        self.authorize(LinkOperation::Download).is_ok()
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Config, immich::model};
-    use serde_json::json;
+    use crate::config::Config;
+
+    #[test]
+    fn private_metadata_can_block_files_without_blocking_the_gallery() {
+        let mut options = Config::default().options;
+        options.require_metadata_for_files = true;
+        options.max_zoom_quality = "fullsize".into();
+        for (global, local) in [(true, false), (false, true), (true, true)] {
+            options.show_metadata = global;
+            let link = LinkPermissions {
+                download: true,
+                metadata: local,
+                ..Default::default()
+            };
+            let policy = AccessPolicy::new(link, &options);
+            assert!(policy.authorize(LinkOperation::Gallery).is_ok());
+            assert_eq!(policy.download(), global && local);
+            assert_eq!(policy.fullsize(), global && local);
+            assert_eq!(
+                policy.authorize(LinkOperation::Playback).is_ok(),
+                global && local
+            );
+        }
+    }
 
     #[test]
     fn expired_link_preserves_the_public_error_for_each_transfer() {
-        let link: SharedLink = model::decode(json!({"expiresAt": "2000-01-01T00:00:00Z"})).unwrap();
+        let link = LinkPermissions {
+            expiry: LinkExpiry(Some(chrono::Utc::now().fixed_offset())),
+            ..Default::default()
+        };
         let mut options = Config::default().options;
         options.allow_download = false;
         assert_eq!(
-            LinkPolicy::new(&link, &options).authorize(LinkOperation::Download),
+            AccessPolicy::new(link, &options).authorize(LinkOperation::Download),
             Err(Denial::DownloadsDisabled)
         );
         options.allow_download = true;
         assert_eq!(
-            LinkPolicy::new(&link, &options).authorize(LinkOperation::Download),
+            AccessPolicy::new(link, &options).authorize(LinkOperation::Download),
             Err(Denial::LinkDisallowsDownload)
         );
         assert_eq!(
-            LinkPolicy::new(&link, &options).authorize(LinkOperation::Upload),
+            AccessPolicy::new(link, &options).authorize(LinkOperation::Upload),
             Err(Denial::Expired)
         );
     }
 
     #[test]
     fn disabling_downloads_keeps_permitted_uploads_and_fullsize_viewing() {
-        let link: SharedLink =
-            model::decode(json!({"allowDownload": true, "allowUpload": true})).unwrap();
+        let link = LinkPermissions {
+            download: true,
+            upload: true,
+            ..Default::default()
+        };
         let mut options = Config::default().options;
         options.allow_download = false;
         options.max_zoom_quality = "fullsize".into();
         assert_eq!(
-            LinkPolicy::new(&link, &options).authorize(LinkOperation::Upload),
+            AccessPolicy::new(link, &options).authorize(LinkOperation::Upload),
             Ok(())
         );
-        let policy = LinkPolicy::new(&link, &options);
+        let policy = AccessPolicy::new(link, &options);
         assert_eq!(policy.authorize(LinkOperation::Fullsize), Ok(()));
         assert_eq!(
             policy.authorize(LinkOperation::Download),
             Err(Denial::DownloadsDisabled)
         );
-        let view = policy.public_view(link);
-        assert!(!view.allow_download);
-        assert_eq!(view.zoom_quality, "fullsize");
+        assert!(!policy.download());
+        assert!(policy.fullsize());
     }
 }

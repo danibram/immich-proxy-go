@@ -1,4 +1,6 @@
 import csv
+from contextlib import closing
+import http.client
 import io
 import json
 import re
@@ -44,7 +46,13 @@ class Run:
 
     def call(self, name, method, path, status, body=None, headers=None, job_id=None, terminal=None):
         reply = request(self.port, method, path, body, headers)
-        self.observations[self.context, name] = comparable(reply, method, job_id, terminal)
+        status_code, fields, data = comparable(reply, method, job_id, terminal)
+        if self.legacy_facade and isinstance(data, dict) and "allowDownload" in data:
+            data.setdefault("allowPlayback", True)
+        if self.legacy_facade and name == "video quality":
+            expect(fields["content-disposition"], 'inline; filename="clip.mp4"')
+            fields["content-disposition"] = "attachment; filename=clip.mp4"
+        self.observations[self.context, name] = status_code, fields, data
         expect(reply.status, status)
         return reply
 
@@ -139,6 +147,8 @@ def routes(r, group, global_routes):
 def read(r):
     base = r.base("open")
     link = r.call("listing", "GET", base + ME, 200)
+    if not r.legacy_facade:
+        expect(link.json()["allowPlayback"], True)
     assets = link.json()["album"]["assets"]
     expect([a["id"] for a in assets], [IMAGE, VIDEO])
     expect(b"fixture-internal" in link.body, False)
@@ -214,6 +224,13 @@ def static(r):
     expect(full.headers.get("cache-control"), "public, max-age=3600, immutable")
     part = r.call("partial static", "GET", path, 206, headers={"Range": "bytes=0-5"})
     expect(part.body, b"export")
+    parts = request(r.port, "GET", path, headers={"Range": "bytes=0-5,-2"})
+    expect(parts.status, 206)
+    expect(parts.headers["content-type"].startswith("multipart/byteranges; boundary="), True)
+    expect(int(parts.headers["content-length"]), len(parts.body))
+    expect(parts.body.count(b"Content-Type: text/javascript"), 2)
+    expect(b"\r\n\r\nexport\r\n" in parts.body, True)
+    expect(b"\r\n\r\n;\n\r\n" in parts.body, True)
     unchanged = r.call("conditional static", "GET", path, 304,
                        headers={"If-Modified-Since": full.headers["last-modified"]})
     expect(unchanged.body, b"")
@@ -432,6 +449,9 @@ def narrow_facade(r, owner):
             break
         time.sleep(.025)
     expect(state, "ready")
+    r.call("other session cannot collect the archive", "GET", status + "/file", 404, headers=other)
+    r.call("anonymous cannot collect a protected archive", "GET", status + "/file", 404)
+    expect(share_reads(), before)
     r.call("archive delivery revalidates the share", "GET", status + "/file", 200, headers=owner)
     expect(share_reads() != before, True)
 
@@ -444,6 +464,7 @@ def narrow_facade(r, owner):
     tail = {**headers, "Content-Range": f"bytes {MIB}-{total-1}/{total}"}
     r.call("second session has no local upload", "POST", upload, 404, TAIL, {**other, **tail})
     r.call("owner completes upload", "POST", upload, 201, TAIL, {**owner, **tail})
+    r.call("trashed asset detail", "GET", base + ASSETS + "/" + TRASH, 404, headers=owner)
 
 
 def bounded_zip(r):
@@ -582,6 +603,8 @@ def preview(r):
     expect(got.body, THUMB["preview"])
     got = r.call("video quality", "GET", r.base("open") + f"/api/assets/{VIDEO}/original", 200)
     expect(got.body, ORIGINAL[VIDEO])
+    if not r.legacy_facade:
+        expect(got.headers["content-disposition"], "attachment; filename=clip.mp4")
 
 
 def aliases(r):
@@ -627,6 +650,9 @@ def transfer_recovery(r):
     expect(preflight.headers.get("access-control-allow-origin"), ORIGIN)
     before = len(r.fixture.uploads)
     r.call("start", "POST", path, 204, FIRST, headers)
+    alternate = "/s/slug-transient-upload" if r.prefix == "share" else "/share/key-transient-upload"
+    r.call("same link quota", "POST", alternate + UPLOAD, 429, b"x",
+           {**headers, "X-Upload-Id": "other-upload", "Content-Range": "bytes 0-0/1"})
     r.call("temporary error", "POST", path, 503, TAIL, tail)
     r.call("retry last chunk", "POST", path, 201, TAIL, tail)
     expect(r.fixture.uploads[before:], [(r.kind + "-transient-upload", FIRST + TAIL, None)])
@@ -638,3 +664,54 @@ def thumbnail_limit(r):
     reply = r.call("thumbnail rejected", "GET", r.base("open") + THUMBNAIL, 429)
     expect(reply.headers["retry-after"], "60")
     expect(r.fixture.hits, before)
+
+
+def security(r):
+    base = r.base("open")
+    info = r.call("private listing", "GET", base + ME, 200).json()
+    expect((info["allowDownload"], info["showMetadata"], info["zoomQuality"]), (False, False, "preview"))
+    expect(info["allowPlayback"], False)
+    r.call("hidden metadata original", "GET", base + DETAIL + "/original", 403)
+    r.call("hidden metadata ZIP", "POST", base + BULK, 403, FILES)
+    r.call("hidden metadata zoom", "GET", base + THUMBNAIL + "?size=fullsize", 403)
+    r.call("hidden metadata video", "GET", base + f"/api/assets/{VIDEO}/video/playback", 403)
+    expect(r.call("preview embed", "GET", r.base("single") + "/raw", 200).body, THUMB["preview"])
+    r.call("invalid upload signature", "POST", base + ASSETS, 415, b"wrong type", FORM)
+    preview = r.call("limited public cache", "GET", base + THUMBNAIL, 200)
+    age = int(preview.headers["cache-control"].removeprefix("public, max-age="))
+    expect(0 < age <= 10, True)
+
+    base = r.base("locked")
+    login = r.call("short session", "POST", base + ME + "/password", 200, {"password": PASSWORD})
+    cookie = SimpleCookie(login.headers["set-cookie"])["immich-share-session"]
+    expect(cookie["max-age"], "45")
+    headers = {"Cookie": f"{cookie.key}={cookie.value}"}
+    key = r.kind + "-locked", ME
+    for index in range(2):
+        before = r.fixture.hits[key]
+        thumb = r.call(f"revalidate {index}", "GET", base + THUMBNAIL, 200, headers=headers)
+        expect("no-store" in thumb.headers["cache-control"], True)
+        expect(r.fixture.hits[key] > before, True)
+
+    before = r.fixture.hits[key]
+    writes = len(r.fixture.uploads)
+    with closing(http.client.HTTPConnection("127.0.0.1", r.port, timeout=5)) as conn:
+        conn.putrequest("POST", base + ASSETS)
+        conn.putheader("Cookie", headers["Cookie"])
+        conn.putheader("Content-Type", "image/gif")
+        conn.putheader("Content-Length", "6")
+        conn.endheaders(b"GIF")
+        for _ in range(200):
+            if r.fixture.hits[key] > before:
+                break
+            time.sleep(.01)
+        expect(r.fixture.hits[key] > before, True)
+        r.call("confirm while uploading", "GET", base + ME + "?accessOnly=1", 200, headers=headers)
+        r.fixture.link_expiry[key[0]] = "2020-01-01T00:00:00Z"
+        try:
+            conn.send(b"89a")
+            expect(conn.getresponse().status, 410)
+        finally:
+            del r.fixture.link_expiry[key[0]]
+    expect(len(r.fixture.uploads), writes)
+    r.call("expired session after renewal", "GET", base + ME + "?accessOnly=1", 401, headers=headers)

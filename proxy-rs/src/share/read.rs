@@ -1,7 +1,11 @@
 use axum::{body::to_bytes, extract::Request, http::header, response::Response};
 use serde_json::{Value, json};
 
-use crate::{App, error, immich::valid_month, share::Credentials, valid_uuid};
+use crate::{
+    App, error,
+    immich::valid_month,
+    share::{Credentials, valid_asset_id},
+};
 
 use super::{AuthorizedLink, LinkOperation};
 
@@ -9,8 +13,8 @@ const MAX_PASSWORD_BODY: usize = 8 * 1024;
 
 pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
     if req.uri().query() == Some("accessOnly=1") {
-        return match app.check_share(&c).await {
-            Ok(access) => crate::json(200, &access),
+        return match app.check_media_access(&c).await {
+            Ok(access) => crate::json(200, &access.resource),
             Err(error) => error.response(),
         };
     }
@@ -32,11 +36,7 @@ pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
         Err(response) => return response,
     };
     let creds = credentials.upstream();
-    let album_id = link
-        .album
-        .as_ref()
-        .map(|album| album.id.as_str())
-        .filter(|id| link.r#type == "ALBUM" && !id.is_empty());
+    let album_id = link.album_id();
     if let Some((_, month)) = month {
         let Some(id) = album_id else {
             return error(404, "Shared album not found");
@@ -45,10 +45,7 @@ pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
             Ok(assets) => assets,
             Err(err) => return err.response(),
         };
-        assets.retain(|asset| !asset.is_trashed);
-        for asset in &mut assets {
-            asset.redact(policy.show_metadata);
-        }
+        policy.filter_assets(&mut assets);
         return crate::json(
             200,
             &json!({"linkId":link.id, "albumId":id, "assets":assets}),
@@ -67,8 +64,8 @@ pub async fn shared(app: App, c: Credentials, req: Request) -> Response {
     crate::json(200, &link)
 }
 
-pub async fn asset(app: App, c: Credentials, _req: Request, id: &str) -> Response {
-    if !valid_uuid(id) {
+pub async fn asset(app: App, c: Credentials, id: &str) -> Response {
+    if !valid_asset_id(id) {
         return error(400, "Invalid asset ID format");
     }
     let access = match app.authorize_link(&c, LinkOperation::View).await {
@@ -81,8 +78,11 @@ pub async fn asset(app: App, c: Credentials, _req: Request, id: &str) -> Respons
         .await
     {
         Ok(mut asset) => {
-            asset.redact(access.policy.show_metadata);
-            crate::json(200, &asset)
+            if access.policy.prepare_asset(&mut asset) {
+                crate::json(200, &asset)
+            } else {
+                crate::immich::ApiError::Asset.response()
+            }
         }
         Err(err) => err.response(),
     }
@@ -136,37 +136,5 @@ pub async fn password(app: App, mut c: Credentials, req: Request) -> Response {
             response
         }
         Err(response) => response,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::immich::model;
-
-    #[test]
-    fn public_link_scrubs_album_and_individual_assets() {
-        let asset = json!({"deviceAssetId":"private", "ownerId":"owner", "originalPath":"/private/path", "checksum":"digest",
-            "exifInfo":{"latitude":44,"longitude":12,"model":"camera"}, "people":[{"name":"Ada"}], "duplicateId":"other"});
-        let raw = json!({"userId":"owner","token":"token","password":"secret","assets":[asset,{"isTrashed":true}],
-            "album":{"owner":{"email":"private"},"albumUsers":[{}],"assets":[asset]}});
-        let mut typed: model::SharedLink = model::decode(raw).unwrap();
-        typed.show_metadata = true;
-        typed.redact();
-        let link = serde_json::to_value(&typed).unwrap();
-        assert!(link.get("token").is_none());
-        assert!(link.get("password").is_none());
-        assert_eq!(link["assets"].as_array().unwrap().len(), 1);
-        assert!(link["album"]["owner"].is_null());
-        for a in [&link["assets"][0], &link["album"]["assets"][0]] {
-            assert_eq!(a["originalPath"], "");
-            assert_eq!(a["exifInfo"], json!({"model":"camera"}));
-            assert!(a.get("duplicateId").is_none());
-        }
-        typed.show_metadata = false;
-        typed.redact();
-        let link = serde_json::to_value(typed).unwrap();
-        assert!(link["assets"][0].get("people").is_none());
-        assert!(link["album"]["assets"][0].get("exifInfo").is_none());
     }
 }

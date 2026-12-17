@@ -27,9 +27,11 @@ export function isChunkedEnabled(limits: UploadLimits): boolean {
   return limits.chunkedMax > 0 && limits.chunkSize > 0;
 }
 
+const MULTIPART_HEADROOM = 4096;
+
 export function routeUpload(size: number, limits: UploadLimits): UploadRoute {
-  const fitsDirect = limits.singleMax <= 0 || size <= limits.singleMax;
+  const nearDirectLimit = limits.singleMax > 0 && size + MULTIPART_HEADROOM > limits.singleMax;
   const fitsChunked = isChunkedEnabled(limits) && size <= limits.chunkedMax;
-  if (fitsChunked && (!fitsDirect || size > limits.chunkSize)) return 'chunked';
-  return fitsDirect ? 'single' : 'too-large';
+  if (fitsChunked && (nearDirectLimit || size > limits.chunkSize)) return 'chunked';
+  return nearDirectLimit ? 'too-large' : 'single';
 }

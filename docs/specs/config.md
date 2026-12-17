@@ -21,6 +21,7 @@ options:
   max_download_quality: original
   max_zoom_quality: preview
   show_metadata: true
+  require_metadata_for_files: false
   cache_ttl: 3600
   share_media_cache_ttl: 0       # public-share thumbnails: CDN/browser cacheable when > 0
   protected_media_cache_ttl: 0   # protected-share thumbnails: browser-only cache when > 0
@@ -34,6 +35,12 @@ security:
   max_zip_size: 2048
   min_free_space: 1024
   password_rate_limit: 5
+  session_ttl_seconds: 86400
+  media_grant_ttl_seconds: 60
+  protected_media_grant_ttl_seconds: 15
+  max_concurrent_downloads_per_share: 3
+  legacy_password_query: true
+  validate_upload_content: false
   max_upload_size: 100
   chunked_upload_enabled: true
   upload_chunk_size: 50          # MB per chunk; must stay under the CDN body cap
@@ -70,25 +77,16 @@ requests to these origins. JSON and upload requests stay on the Immich origin.
 | `options.max_download_quality` | string | `original` | Maximum image download quality: `preview`, `fullsize`, or `original`; video downloads remain original |
 | `options.max_zoom_quality` | string | `preview` | Maximum zoom source: `preview` or `fullsize`; fullsize additionally requires `allowDownload` on the Immich share |
 | `options.show_metadata` | bool | `true` | Show EXIF metadata in viewer |
+| `options.require_metadata_for_files` | bool | `false` | Allow file downloads, ZIPs, full-size viewing and video playback only when both sides allow metadata |
 | `options.cache_ttl` | int | `3600` | Cache TTL (seconds) for the proxy's static web assets |
 | `options.share_media_cache_ttl` | int | `0` | `Cache-Control: public, max-age=<ttl>` for thumbnails of PUBLIC shares so a CDN/browser can cache them. `0` = no-store. See the Cloudflare section in the README |
 | `options.protected_media_cache_ttl` | int | `0` | `Cache-Control: private, max-age=<ttl>` for thumbnails of password-protected shares — only the authenticated visitor's browser caches them; shared caches never do. `0` = no-store |
 
-**Note**: Downloads are blocked if EITHER:
-- `options.allow_download: false` in proxy config, OR
-- `allowDownload: false` on the specific shared link in Immich
+Both the proxy and Immich must allow downloads. Metadata appears in the gallery only when the proxy enables `show_metadata` and the link enables `showMetadata`. Hiding it changes the JSON response. Files may still contain EXIF or location data.
 
-This allows administrators to globally disable downloads at the proxy level, while individual shares can also have downloads disabled via Immich settings.
+With `require_metadata_for_files` enabled, hiding metadata also blocks single and bulk downloads, full-size zoom and video playback. Immich may serve the original video during playback. Single-image embeds fall back to previews. The proxy does not scrub the bytes of previews or thumbnails.
 
-**Note**: Metadata visibility is also restrictive:
-- `EXIF/people data` is shown only if BOTH:
-  - `options.show_metadata: true` in proxy config, AND
-  - `showMetadata: true` on the specific shared link in Immich
-
-This means proxy config can globally hide metadata, but cannot force metadata to be shown for a share where Immich has `showMetadata: false`.
-
-**Note**: Upload permission is controlled by Immich shared-link settings (`allowUpload`).  
-Proxy config does not include a global `allow_upload` switch; `security.max_upload_size` caps the entire direct request, including multipart headers. Chunked files use `security.max_chunked_upload_size`.
+Immich controls upload permission through `allowUpload`. The direct upload size limit includes multipart headers. The gallery reserves 4 KiB for them. If a file exceeds the remaining space, the gallery uses chunks when possible or reports that the file is too large. Chunked files use `security.max_chunked_upload_size`.
 
 ### Security
 
@@ -102,6 +100,12 @@ Proxy config does not include a global `allow_upload` switch; `security.max_uplo
 | `security.max_zip_size` | int | `2048` | `IPP_SECURITY_MAX_ZIP_SIZE` | MiB per archive, including ZIP headers. The same cap applies to its staged files |
 | `security.min_free_space` | int | `1024` | `IPP_SECURITY_MIN_FREE_SPACE` | MiB to leave free on the destination filesystem. Set to 0 to disable this check |
 | `security.password_rate_limit` | int | `5` | `IPP_SECURITY_PASSWORD_RATE_LIMIT` | Password attempts per minute per IP |
+| `security.session_ttl_seconds` | int | `86400` | `IPP_SECURITY_SESSION_TTL_SECONDS` | Session lifetime in seconds, from 1 to 86400. Link expiry can shorten it |
+| `security.media_grant_ttl_seconds` | int | `60` | `IPP_SECURITY_MEDIA_GRANT_TTL_SECONDS` | Public media authorization lifetime in seconds, from 0 to 300 |
+| `security.protected_media_grant_ttl_seconds` | int | `15` | `IPP_SECURITY_PROTECTED_MEDIA_GRANT_TTL_SECONDS` | Password-protected media authorization lifetime in seconds, from 0 to 300 |
+| `security.max_concurrent_downloads_per_share` | int | `3` | `IPP_SECURITY_MAX_CONCURRENT_DOWNLOADS_PER_SHARE` | Concurrent individual downloads, ZIP builds and ZIP deliveries per Immich link ID per process. If the ID is missing, each route has its own limit. Zero disables this limit. Excess requests return HTTP 429 |
+| `security.legacy_password_query` | bool | `true` | `IPP_SECURITY_LEGACY_PASSWORD_QUERY` | Include the password in the upstream URL for legacy Immich requests that use a password header |
+| `security.validate_upload_content` | bool | `false` | `IPP_SECURITY_VALIDATE_UPLOAD_CONTENT` | Check media signatures on direct, multipart and chunked uploads before forwarding |
 | `security.max_upload_size` | int | `100` | `IPP_SECURITY_MAX_UPLOAD_SIZE` | Max direct request size in MiB |
 | `security.allowed_origins` | []string | `[]` | `IPP_SECURITY_ALLOWED_ORIGINS` | CORS allowed origins |
 | `security.enable_hsts` | bool | `false` | `IPP_SECURITY_ENABLE_HSTS` | Enable HSTS header |
@@ -114,7 +118,7 @@ Proxy config does not include a global `allow_upload` switch; `security.max_uplo
 | `security.max_chunked_upload_size` | int | `2048` | `IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE` | Largest file (MB) a chunked upload may declare |
 | `security.upload_spool_dir` | string | `""` | `IPP_SECURITY_UPLOAD_SPOOL_DIR` | Temporary upload directory, default `<temp dir>/ipp-upload-spool`. On startup the proxy removes recognized sessions. Unrelated files prevent it from opening the spool |
 | `security.max_upload_sessions` | int | `20` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS` | Live chunked sessions across all shares |
-| `security.max_upload_sessions_per_share` | int | `0` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS_PER_SHARE` | Live chunked sessions for one share (`0` derives a fair fraction of the instance cap) |
+| `security.max_upload_sessions_per_share` | int | `0` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS_PER_SHARE` | Live chunked sessions per Immich link ID, shared across key and slug. The proxy counts each route separately if the ID is missing. With `0`, the limit is half the global session cap rounded down, plus one. |
 | `security.upload_session_ttl` | duration | `2h` | `IPP_SECURITY_UPLOAD_SESSION_TTL` | Idle lifetime of a chunked session before its chunks are deleted |
 
 ### Capacity and storage
@@ -143,6 +147,20 @@ the whole pool. The proxy advertises the active limits to the SPA as
 `ipp-upload-*` meta tags from the resolved spool state, not the config flag:
 if the spool cannot open it advertises `ipp-upload-chunked-max: 0` and the
 client sends every file in one request, capped by `max_upload_size`.
+
+### Authorization and caching
+
+A zero grant lifetime forces a fresh authorization from Immich on every media request. Cache hits never extend a grant. For thumbnails, the proxy caps HTTP cache lifetimes at the remaining grant, link and session lifetimes, rounded down to whole seconds. A cached response can remain available after revocation until its lifetime ends. Keep both HTTP cache settings at zero to prevent storage.
+
+Set `legacy_password_query: false` when the upstream supports the password header or the login endpoint. Older servers that require a password in the URL may reject protected links. The proxy still sends the share key or slug in the upstream URL. Exclude paths, query strings, cookies, credentials and request bodies from logs on both sides of the proxy.
+
+### Upload validation and storage
+
+With `validate_upload_content` enabled, the proxy compares the declared MIME type with the file signature in the first 8 KiB. It rejects unrecognized or mismatched media with HTTP 415. This check cannot prove the whole file is valid or safe to open. Test the formats your clients send before enabling it.
+
+The proxy stages direct uploads in an anonymous temporary file under the shared disk quota. It checks access again before forwarding. Multipart requests must have one `assetData` file with a name and MIME type. The proxy accepts the viewer's text fields `deviceAssetId`, `deviceId`, `fileCreatedAt` and `fileModifiedAt` once each, up to 4096 bytes per field. It rebuilds the form for Immich. Chunked uploads use their existing spool.
+
+On Unix, the proxy disables chunked uploads if the spool directory belongs to another user or permits group or public writes. Use a dedicated directory owned by the proxy user with mode `0700`.
 
 ## Environment Variables
 

@@ -1,5 +1,5 @@
 use super::UpstreamAccess;
-use axum::http::{HeaderMap, StatusCode};
+use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use std::collections::HashSet;
 
@@ -127,7 +127,7 @@ async fn fetch_album(
             read_month(upstream, c, album_id, &month, &mut page).await?;
             assets.extend(
                 page.drain(..)
-                    .filter(|asset| !asset.is_trashed && missing.remove(asset.id.as_str())),
+                    .filter(|asset| asset.visible() && missing.remove(asset.id.as_str())),
             );
             if missing.is_empty() {
                 break;

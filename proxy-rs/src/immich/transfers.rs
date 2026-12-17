@@ -1,5 +1,5 @@
-use http::{HeaderMap, HeaderValue, header};
-use serde_json::json;
+use http::{HeaderMap, HeaderValue, StatusCode, header};
+use serde_json::{Value, json};
 
 use super::{ApiError, Operation, Upstream, UpstreamAccess};
 
@@ -38,6 +38,31 @@ pub(crate) enum Media {
     Video { range: Option<HeaderValue> },
 }
 
+pub(crate) enum UploadReceipt {
+    Duplicate,
+    Accepted {
+        status: StatusCode,
+        id: String,
+        created: bool,
+    },
+}
+
+pub(crate) enum UploadError {
+    Upstream(ApiError),
+    Rejected {
+        status: StatusCode,
+        retry_after: Option<HeaderValue>,
+    },
+    InvalidResponse,
+    AlbumAttachment,
+}
+
+impl From<ApiError> for UploadError {
+    fn from(error: ApiError) -> Self {
+        Self::Upstream(error)
+    }
+}
+
 impl Upstream {
     pub(crate) async fn media(
         &self,
@@ -72,21 +97,57 @@ impl Upstream {
     pub(crate) async fn upload(
         &self,
         credentials: &UpstreamAccess,
+        album: Option<&str>,
         content_type: HeaderValue,
         body: reqwest::Body,
-    ) -> Result<reqwest::Response, ApiError> {
-        self.request(
-            Operation::Upload,
-            "/api/assets",
-            credentials,
-            &[],
-            HeaderMap::from_iter([(header::CONTENT_TYPE, content_type)]),
-            Some(body),
-        )
-        .await
+    ) -> Result<UploadReceipt, UploadError> {
+        let attach = match album {
+            Some(id) if !self.supports_login(credentials).await? => Some(id),
+            _ => None,
+        };
+        let response = self
+            .request(
+                Operation::Upload,
+                "/api/assets",
+                credentials,
+                &[],
+                HeaderMap::from_iter([(header::CONTENT_TYPE, content_type)]),
+                Some(body),
+            )
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(UploadError::Rejected {
+                status,
+                retry_after: response.headers().get(header::RETRY_AFTER).cloned(),
+            });
+        }
+        let result: Value = response
+            .json()
+            .await
+            .map_err(|_| UploadError::InvalidResponse)?;
+        if result["status"] == "duplicate" {
+            return Ok(UploadReceipt::Duplicate);
+        }
+        let id = result["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or(UploadError::InvalidResponse)?;
+        if status == StatusCode::CREATED
+            && let Some(album) = attach
+        {
+            self.attach_uploaded_asset(credentials, album, id)
+                .await
+                .map_err(|_| UploadError::AlbumAttachment)?;
+        }
+        Ok(UploadReceipt::Accepted {
+            status,
+            id: id.into(),
+            created: result["status"] == "created",
+        })
     }
 
-    pub(crate) async fn attach_uploaded_asset(
+    async fn attach_uploaded_asset(
         &self,
         credentials: &UpstreamAccess,
         album: &str,

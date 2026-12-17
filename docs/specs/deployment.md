@@ -44,7 +44,9 @@ docker build -t immich-public-proxy .
 
 The repository Compose file publishes port 3000 on host loopback and limits the container to 2 CPUs, 1 GiB of memory and 256 tasks. A host proxy can use `127.0.0.1:3000`. The examples below use service names on a shared private Docker network.
 
-Keep `security.trust_proxy_headers` off for direct clients. Behind a trusted edge, prevent direct access and replace incoming `X-Forwarded-For` and `X-Real-IP` with the verified client address. Then enable `IPP_SECURITY_TRUST_PROXY_HEADERS=true`. The proxy accepts one IP in `X-Forwarded-For`, falls back to `X-Real-IP` when absent and uses the socket peer for invalid or repeated values. If the edge sees a CDN address, establish the client address there first. Avoid logging share paths, query strings and cookies at the edge.
+Keep `security.trust_proxy_headers` off for direct clients. Behind a trusted edge, prevent direct access and replace incoming `X-Forwarded-For` and `X-Real-IP` with the verified client address. Then enable `IPP_SECURITY_TRUST_PROXY_HEADERS=true`. The proxy accepts one IP in `X-Forwarded-For`, falls back to `X-Real-IP` when absent and uses the socket peer for invalid or repeated values. If the edge sees a CDN address, establish the client address there first. Exclude share paths, query strings, cookies, password headers and request bodies from logs at the edge and between the proxy and Immich. For servers that accept header authentication or the login endpoint, set `security.legacy_password_query: false`.
+
+The repository's Compose file uses environment variables. To use the strict HTTPS profile, edit a copy of it and mount it read-only at `/app/config.yaml`. Environment variables take precedence. Configure the public HTTPS origin before enabling HSTS or forcing secure cookies. With chunked uploads enabled, set `security.max_upload_sessions_per_share` to limit the number of sessions one share can occupy.
 
 Each upload request has 15 minutes to produce a response, with a 30-second idle timeout on incoming data. Other handlers have 60 seconds to produce a response. Streaming responses can run longer while writes make progress within 60 seconds. Match edge timeouts and body limits to the configured direct and chunk sizes.
 
@@ -83,6 +85,7 @@ services:
 server {
     listen 443 ssl http2;
     server_name photos.example.com;
+    access_log off;
 
     ssl_certificate /path/to/cert.pem;
     ssl_certificate_key /path/to/key.pem;
