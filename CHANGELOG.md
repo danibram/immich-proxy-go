@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.1] - 2026-12-17
+
+### Security
+
+- The proxy rechecks access after validating direct and chunked uploads. Opening the gallery during validation can no longer keep a revoked session active.
+- The long URL and short URL for the same Immich link now share one quota for active chunked uploads. If Immich omits the link ID, the proxy counts each URL separately.
+
+### Fixed
+
+- Chunked uploads preserve filenames with accents, emoji and other Unicode characters.
+- The gallery reserves 4 KiB for multipart headers and boundaries. It switches to chunks near the direct upload limit or warns before sending if the file cannot use chunks.
+- When a share blocks video playback, the viewer shows a preview and a message without requesting the video.
+- Browsers now save video downloads as attachments even when the download quality is set to `preview` or `fullsize`.
+
 ## [1.25.0] - 2026-12-13
 
 ### Security
