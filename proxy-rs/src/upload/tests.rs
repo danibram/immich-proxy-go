@@ -299,6 +299,31 @@ fn headers_validate_sizes_and_normalize_media_metadata() {
     assert!(!valid_id("x") && valid_id("A_B-c123"));
 }
 
+#[test]
+fn encoded_filenames_are_decoded_once_before_validation() {
+    let mut headers = HeaderMap::new();
+    headers.insert("x-upload-content-type", "video/mp4".parse().unwrap());
+    headers.insert("x-upload-filename", "100%20.mp4".parse().unwrap());
+    assert_eq!(Metadata::parse(&headers, 3).unwrap().name, "100%20.mp4");
+    headers.insert(
+        "x-upload-filename-utf8",
+        "folder%2Fma%C3%B1ana%20%F0%9F%8C%85%2520.mp4"
+            .parse()
+            .unwrap(),
+    );
+    assert_eq!(
+        Metadata::parse(&headers, 3).unwrap().name,
+        "mañana 🌅%20.mp4"
+    );
+    for invalid in ["%FF", "%00.jpg", "%2E%2E", "a%0Ab.jpg"] {
+        headers.insert("x-upload-filename-utf8", invalid.parse().unwrap());
+        assert_eq!(
+            Metadata::parse(&headers, 3).err().unwrap().0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
 #[derive(Default)]
 struct Immich {
     uploads: Mutex<Vec<(HeaderMap, Bytes)>>,

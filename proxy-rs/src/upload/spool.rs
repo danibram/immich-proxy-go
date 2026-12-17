@@ -22,6 +22,7 @@ use super::{
 use crate::{
     quota::{DiskQuota, Reservation},
     share::{LinkExpiry, ShareOwner, ShareRef},
+    transfer::TransferKey,
 };
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -40,7 +41,7 @@ pub(super) struct Start {
 pub(super) struct Session {
     pub meta: Metadata,
     pub chunk_size: u64,
-    pub link_id: String,
+    pub share: TransferKey,
     pub(super) expiry: LinkExpiry,
     dir: PathBuf,
     reservations: Mutex<Vec<Reservation>>,
@@ -199,12 +200,12 @@ impl Spool {
         drop(removed);
     }
 
-    fn create(&self, start: Start) -> Result<Live, Fault> {
+    fn create(&self, start: Start, share: TransferKey) -> Result<Live, Fault> {
         let dir = self.root.join(format!("upload-{}", Uuid::new_v4()));
         private_dir(&dir, false).map_err(|_| Fault::internal("Failed to create upload session"))?;
         let session = Arc::new(Session {
             meta: start.meta,
-            link_id: start.link_id,
+            share,
             expiry: start.expiry,
             dir,
             chunk_size: self.chunk_size,
@@ -230,15 +231,20 @@ impl Spool {
         }
         if !live.contains_key(&key) {
             let start = start.ok_or_else(Fault::missing)?;
+            let share = TransferKey::new(&start.link_id, &key.share);
             if live.len() >= self.sessions
-                || live.keys().filter(|k| k.share == key.share).count() >= self.per_share
+                || live
+                    .values()
+                    .filter(|entry| entry.session.share == share)
+                    .count()
+                    >= self.per_share
             {
                 return Err(Fault::new(
                     StatusCode::TOO_MANY_REQUESTS,
                     "Too many uploads in progress, try again shortly",
                 ));
             }
-            live.insert(key.clone(), self.create(start)?);
+            live.insert(key.clone(), self.create(start, share)?);
         }
         let entry = live.get_mut(&key).unwrap();
         if entry.forwarding {

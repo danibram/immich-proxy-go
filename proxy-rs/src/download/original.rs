@@ -56,23 +56,19 @@ async fn download_original(app: App, c: Credentials, id: &str) -> Response {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
         let name = converted_filename(&asset.original_file_name, mime, "photo");
-        Some(attachment(&name))
-    } else if quality == "original" {
+        attachment(&name)
+    } else {
         let value = response
             .headers()
             .get(header::CONTENT_DISPOSITION)
             .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
             .unwrap_or_default();
-        Some(original_disposition(value))
-    } else {
-        None
+        original_disposition(value)
     };
-    if let Some(value) = disposition {
-        response.headers_mut().insert(
-            header::CONTENT_DISPOSITION,
-            HeaderValue::from_str(&value).unwrap_or(HeaderValue::from_static("attachment")),
-        );
-    }
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&disposition).unwrap_or(HeaderValue::from_static("attachment")),
+    );
     super::hold_until_sent(passthrough(response, None), permit)
 }
 

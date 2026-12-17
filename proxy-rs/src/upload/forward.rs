@@ -108,17 +108,17 @@ fn form(session: Arc<Session>) -> Form {
 
 pub(super) async fn complete(
     app: &App,
-    credentials: &crate::share::Credentials,
+    credentials: crate::share::Credentials,
     session: Arc<Session>,
 ) -> Response {
     if let Err(e) = verify(&session, app.config.security.validate_upload_content).await {
         return e.response();
     }
-    let access = match super::reauthorize(app, credentials, &session.link_id, session.expiry).await
-    {
-        Ok(access) => access,
-        Err(response) => return response,
-    };
+    let access =
+        match super::reauthorize(app, credentials, session.share.link_id(), session.expiry).await {
+            Ok(access) => access,
+            Err(response) => return response,
+        };
     let (content_type, body) = multipart(form(session));
     send(app, access, content_type, body).await
 }

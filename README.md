@@ -158,9 +158,11 @@ Predefined profiles are available in [config/profiles/README.md](config/profiles
 - `config/profiles/family-upload.yaml`
 - `config/profiles/strict.yaml`
 
-Immich controls upload access for each link. Downloads require permission from both the proxy and Immich. Each share has three concurrent download slots by default, including ZIP preparation and delivery.
+Immich controls upload access for each link. Downloads require permission from both the proxy and Immich. Each share has three concurrent download slots by default, including ZIP preparation and delivery. A key and a slug that identify the same Immich link share both the download limit and the chunked upload quota.
 
-Hiding gallery metadata leaves embedded EXIF in the file. Set `options.require_metadata_for_files: true` to block downloads, full-size views and video playback whenever either side hides metadata. Thumbnails and previews remain available. The proxy passes their bytes through from Immich.
+Hiding gallery metadata leaves embedded EXIF in the file. Set `options.require_metadata_for_files: true` to block downloads, full-size views and video playback whenever either side hides metadata. The viewer shows a poster and explains why playback is disabled. Thumbnails and previews remain available. The proxy passes their bytes through from Immich.
+
+The gallery reserves 4 KiB for multipart headers on direct uploads. It switches to chunks near the size limit when available. Chunked uploads support UTF-8 filenames.
 
 The [strict HTTPS profile](config/profiles/strict.yaml) enables this restriction and checks upload signatures. It also checks media access with Immich on every request. Read the [configuration guide](docs/specs/config.md#security) before enabling it on an existing installation.
 

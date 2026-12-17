@@ -5,12 +5,29 @@ use std::{
 };
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-enum DownloadKey {
+pub(crate) enum TransferKey {
     Id(String),
     Route(ShareRef),
 }
 
-type Active = Arc<Mutex<HashMap<DownloadKey, usize>>>;
+impl TransferKey {
+    pub(crate) fn new(id: &str, route: &ShareRef) -> Self {
+        if id.is_empty() {
+            Self::Route(route.clone())
+        } else {
+            Self::Id(id.to_owned())
+        }
+    }
+
+    pub(crate) fn link_id(&self) -> &str {
+        match self {
+            Self::Id(id) => id,
+            Self::Route(_) => "",
+        }
+    }
+}
+
+type Active = Arc<Mutex<HashMap<TransferKey, usize>>>;
 
 pub(crate) struct TransferPolicy {
     per_share: usize,
@@ -19,7 +36,7 @@ pub(crate) struct TransferPolicy {
 
 pub(crate) struct DownloadPermit {
     active: Active,
-    share: DownloadKey,
+    share: TransferKey,
 }
 
 impl TransferPolicy {
@@ -31,11 +48,7 @@ impl TransferPolicy {
     }
 
     pub(crate) fn download(&self, id: &str, route: &ShareRef) -> Option<DownloadPermit> {
-        let share = if id.is_empty() {
-            DownloadKey::Route(route.clone())
-        } else {
-            DownloadKey::Id(id.to_owned())
-        };
+        let share = TransferKey::new(id, route);
         let mut active = self.active.lock().unwrap();
         let count = active.entry(share.clone()).or_default();
         if self.per_share != 0 && *count >= self.per_share {

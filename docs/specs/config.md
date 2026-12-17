@@ -86,7 +86,7 @@ Both the proxy and Immich must allow downloads. Metadata appears in the gallery 
 
 With `require_metadata_for_files` enabled, hiding metadata also blocks single and bulk downloads, full-size zoom and video playback. Immich may serve the original video during playback. Single-image embeds fall back to previews. The proxy does not scrub the bytes of previews or thumbnails.
 
-Immich controls upload permission through `allowUpload`. The direct upload size limit includes multipart headers. Chunked files use `security.max_chunked_upload_size`.
+Immich controls upload permission through `allowUpload`. The direct upload size limit includes multipart headers. The gallery reserves 4 KiB for them. If a file exceeds the remaining space, the gallery uses chunks when possible or reports that the file is too large. Chunked files use `security.max_chunked_upload_size`.
 
 ### Security
 
@@ -118,7 +118,7 @@ Immich controls upload permission through `allowUpload`. The direct upload size 
 | `security.max_chunked_upload_size` | int | `2048` | `IPP_SECURITY_MAX_CHUNKED_UPLOAD_SIZE` | Largest file (MB) a chunked upload may declare |
 | `security.upload_spool_dir` | string | `""` | `IPP_SECURITY_UPLOAD_SPOOL_DIR` | Temporary upload directory, default `<temp dir>/ipp-upload-spool`. On startup the proxy removes recognized sessions. Unrelated files prevent it from opening the spool |
 | `security.max_upload_sessions` | int | `20` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS` | Live chunked sessions across all shares |
-| `security.max_upload_sessions_per_share` | int | `0` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS_PER_SHARE` | Live chunked sessions for one share (`0` derives a fair fraction of the instance cap) |
+| `security.max_upload_sessions_per_share` | int | `0` | `IPP_SECURITY_MAX_UPLOAD_SESSIONS_PER_SHARE` | Live chunked sessions per Immich link ID, shared across key and slug. The proxy counts each route separately if the ID is missing. With `0`, the limit is half the global session cap rounded down, plus one. |
 | `security.upload_session_ttl` | duration | `2h` | `IPP_SECURITY_UPLOAD_SESSION_TTL` | Idle lifetime of a chunked session before its chunks are deleted |
 
 ### Capacity and storage

@@ -147,7 +147,7 @@ pub(super) async fn send(
             HeaderValue::from_str(kind).map_err(|_| Fault::bad("Invalid file type"))?;
         (content_type, stage(app, stream, kind).await?)
     };
-    let current = match reauthorize(app, &access.c, &access.link_id, access.expiry).await {
+    let current = match reauthorize(app, access.c, &access.link_id, access.expiry).await {
         Ok(current) => current,
         Err(response) => return Ok(response),
     };

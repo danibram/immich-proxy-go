@@ -155,15 +155,16 @@ async fn authorize(app: &App, c: &Credentials) -> Result<Access, Response> {
 
 async fn reauthorize(
     app: &App,
-    c: &Credentials,
+    mut c: Credentials,
     link_id: &str,
     expiry: LinkExpiry,
 ) -> Result<Access, Response> {
-    let current = authorize(app, c).await?;
+    c.refresh_check();
+    let current = authorize(app, &c).await?;
     if current.link_id != link_id || expiry.expired() {
         return Err(Fault::missing().response());
     }
-    if !app.share_access.sessions.is_active(c) {
+    if !app.share_access.sessions.is_active(&c) {
         return Err(crate::immich::ApiError::Password.response());
     }
     Ok(current)
@@ -283,12 +284,11 @@ async fn send_chunk(app: App, mut c: Credentials, req: Request) -> Response {
     };
     match write.receive(req.into_body()).await {
         Ok(Some(mut transfer)) => {
-            c.refresh_check();
             let session = transfer.session.clone();
             let response = tokio::select! {
                 biased;
                 _ = transfer.cancelled() => Fault::missing().response(),
-                response = forward::complete(&app, &c, session) => response,
+                response = forward::complete(&app, c, session) => response,
             };
             transfer.finish(response.status());
             response

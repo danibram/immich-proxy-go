@@ -116,6 +116,8 @@ pub(crate) struct SharedLink {
     pub(crate) expiry: LinkExpiry,
     pub(crate) allow_upload: bool,
     pub(crate) allow_download: bool,
+    #[serde(skip_deserializing)]
+    pub(crate) allow_playback: bool,
     pub(crate) show_metadata: bool,
     #[serde(skip_serializing_if = "zero")]
     pub(crate) download_quality: String,

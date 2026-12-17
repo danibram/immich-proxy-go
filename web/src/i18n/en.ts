@@ -42,6 +42,7 @@ export const en = {
     downloadSelected: (n: number) => `Download (${n})`,
   },
   viewer: {
+    playbackDisabled: 'Video playback is disabled for this link.',
     close: 'Close',
     info: 'Info',
     download: 'Download',

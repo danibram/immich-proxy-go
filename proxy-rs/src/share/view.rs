@@ -59,6 +59,7 @@ impl AccessPolicy {
         .into();
         link.show_metadata = self.privacy.show_metadata;
         link.allow_download = self.download();
+        link.allow_playback = self.authorize(super::LinkOperation::Playback).is_ok();
         link.allow_upload = self.authorize(super::LinkOperation::Upload).is_ok();
         link.download_quality = self.privacy.download_quality.into();
         self.filter_assets(link.assets.get_or_insert_with(Vec::new));

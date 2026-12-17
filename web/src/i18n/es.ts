@@ -44,6 +44,7 @@ export const es: Messages = {
     downloadSelected: (n: number) => `Descargar (${n})`,
   },
   viewer: {
+    playbackDisabled: 'Este enlace no permite reproducir vídeos.',
     close: 'Cerrar',
     info: 'Información',
     download: 'Descargar',

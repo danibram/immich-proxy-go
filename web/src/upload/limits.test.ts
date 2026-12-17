@@ -56,8 +56,13 @@ describe('routeUpload', () => {
     ['file over the chunked maximum', 2049 * MB, chunked, 'too-large'],
     ['exact chunked maximum', 100 * MB, { ...chunked, chunkedMax: 100 * MB, singleMax: 200 * MB }, 'chunked'],
     ['above chunked but below direct maximum', 150 * MB, { ...chunked, chunkedMax: 100 * MB, singleMax: 200 * MB }, 'single'],
-    ['exact direct maximum', 200 * MB, { ...chunked, chunkedMax: 100 * MB, singleMax: 200 * MB }, 'single'],
+    ['no space for multipart headers', 200 * MB, { ...chunked, chunkedMax: 100 * MB, singleMax: 200 * MB }, 'too-large'],
+    ['at direct limit', 50 * MB, { ...chunked, singleMax: 50 * MB }, 'chunked'],
+    ['near direct limit', 50 * MB - 100, { ...chunked, singleMax: 50 * MB }, 'chunked'],
+    ['room for multipart headers', 50 * MB - 4096, { ...chunked, singleMax: 50 * MB }, 'single'],
     ['small file, chunking off', 3 * MB, singleOnly, 'single'],
+    ['no room for headers, chunking off', 100 * MB - 100, singleOnly, 'too-large'],
+    ['room for headers, chunking off', 100 * MB - 4096, singleOnly, 'single'],
     ['file over the single cap, chunking off', 101 * MB, singleOnly, 'too-large'],
   ];
 

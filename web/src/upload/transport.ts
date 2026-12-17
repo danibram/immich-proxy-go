@@ -189,7 +189,12 @@ export async function uploadChunk(baseUrl: string, params: ChunkUploadRequest): 
     'Content-Range': `bytes ${params.start}-${chunkEndExclusive(params) - 1}/${params.total}`,
   };
   if (params.meta) {
-    headers['X-Upload-Filename'] = params.meta.name;
+    const name = params.meta.name;
+    if (/^[\x20-\x7e]+$/.test(name)) {
+      headers['X-Upload-Filename'] = name;
+    } else {
+      headers['X-Upload-Filename-UTF8'] = encodeURIComponent(name);
+    }
     headers['X-Upload-Content-Type'] = params.meta.contentType;
     headers['X-Upload-Created-At'] = params.meta.fileCreatedAt;
     headers['X-Upload-Modified-At'] = params.meta.fileModifiedAt;

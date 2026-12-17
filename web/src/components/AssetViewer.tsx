@@ -15,6 +15,7 @@ import {
   selectAsset,
   selectedAsset,
   shareCapabilities,
+  sharedLink,
   selectedAssetIndex,
   showMetadata,
   zoomQuality,
@@ -109,11 +110,21 @@ function ViewerSlide(props: {
           </div>
         }
       >
-        <ViewerVideoLayer
-          assetId={props.asset.id}
-          duration={props.asset.duration}
-          posterUrl={thumbnail(props.asset.id, 'preview')}
-        />
+        <Show
+          when={sharedLink()?.allowPlayback !== false}
+          fallback={
+            <div class="vid-ctl">
+              <img class="vw-img" src={thumbnail(props.asset.id, 'preview')} alt="" />
+              <p class="vid-disabled">{t().viewer.playbackDisabled}</p>
+            </div>
+          }
+        >
+          <ViewerVideoLayer
+            assetId={props.asset.id}
+            duration={props.asset.duration}
+            posterUrl={thumbnail(props.asset.id, 'preview')}
+          />
+        </Show>
       </Show>
     </div>
   );
